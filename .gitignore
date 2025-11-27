@@ -1,0 +1,29 @@
+# Bắt buộc: Loại trừ thư mục output và cache của Visual Studio/Build
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.cache
+*.log
+
+# File tạm của Revit
+journal.*.txt
+*.slog
+
+# File cấu hình do người dùng tạo/quản lý nội bộ
+# (Nếu bạn dùng Visual Studio)
+*.user
+*.suo
+*.userprefs
+*.vspscc
+
+# File tài nguyên (nếu không dùng)
+# (Thường là không nên bỏ qua trừ khi bạn lưu chúng ở thư mục khác)
+# *.dll
+# *.exe
+
+# Các file IDE (nếu dùng các IDE khác ngoài VS)
+# (Ví dụ: JetBrains Rider)
+_ReSharper*/

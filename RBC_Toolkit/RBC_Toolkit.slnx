@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="../src/RBC.Core/RBC.Core.csproj" />
+  <Project Path="../src/RBC.Revit/RBC.Revit.csproj" />
+  <Project Path="../src/RBC.UI/RBC.UI.csproj" />
+</Solution>
