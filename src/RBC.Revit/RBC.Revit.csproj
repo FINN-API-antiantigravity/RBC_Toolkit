@@ -1,19 +1,27 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-    <TargetFramework>net48</TargetFramework>
-    <LangVersion>latest</LangVersion>
-    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-  </PropertyGroup>
+	<PropertyGroup>
+		<TargetFramework>net48</TargetFramework>
+		<LangVersion>latest</LangVersion>
+		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+		<Platforms>AnyCPU;x64</Platforms>
+	</PropertyGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\RBC.Core\RBC.Core.csproj" />
-    <ProjectReference Include="..\RBC.UI\RBC.UI.csproj" />
-  </ItemGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\RBC.Core\RBC.Core.csproj" />
+		<ProjectReference Include="..\RBC.UI\RBC.UI.csproj" />
+	</ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Nice3point.Revit.Api.RevitAppBundle" Version="2024.*" />
-    <PackageReference Include="Nice3point.Revit.Toolkit" Version="2024.*" />
-  </ItemGroup>
+	<ItemGroup>
+		<PackageReference Include="Nice3point.Revit.Toolkit" Version="2024.*" />
+		<PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="2024.*" />
+		<PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2024.*" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Update="RBC_Toolkit.addin">
+			<CopyToOutputDirectory>Always</CopyToOutputDirectory>
+		</None>
+	</ItemGroup>
 
 </Project>

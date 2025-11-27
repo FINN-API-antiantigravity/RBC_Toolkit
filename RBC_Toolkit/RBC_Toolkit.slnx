@@ -1,5 +1,15 @@
 <Solution>
-  <Project Path="../src/RBC.Core/RBC.Core.csproj" />
-  <Project Path="../src/RBC.Revit/RBC.Revit.csproj" />
-  <Project Path="../src/RBC.UI/RBC.UI.csproj" />
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="../src/RBC.Core/RBC.Core.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="../src/RBC.Revit/RBC.Revit.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="../src/RBC.UI/RBC.UI.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
 </Solution>
