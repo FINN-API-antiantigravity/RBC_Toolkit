@@ -1,0 +1,82 @@
+﻿<Window x:Class="RBC.UI.Views.AuditorView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:RBC.UI.ViewModels"
+        mc:Ignorable="d"
+        Title="RBC Beam Auditor" Height="650" Width="850"
+        WindowStartupLocation="CenterScreen"
+        d:DataContext="{d:DesignInstance Type=vm:AuditorViewModel}">
+
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="150"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="15"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+            <TextBlock Text="1. Chọn Layer Dầm (Line Styles):" FontWeight="Bold" VerticalAlignment="Center"/>
+            <Button Command="{Binding PickLineLayerCommand}" Margin="5,0,0,0" Padding="5,2" Content="Pick Line"/>
+        </StackPanel>
+        <ListView Grid.Row="1" ItemsSource="{Binding BeamLayers}">
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}"/>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,0,5">
+            <TextBlock Text="2. Chọn Layer Text (Text Types):" FontWeight="Bold" VerticalAlignment="Center"/>
+            <Button Command="{Binding PickTextLayerCommand}" Margin="5,0,0,0" Padding="5,2" Content="Pick Text"/>
+        </StackPanel>
+        <ListView Grid.Row="1" Grid.Column="2" ItemsSource="{Binding TextLayers}">
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}"/>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <TextBlock Grid.Row="2" Text="3. Dung sai Vị trí (Alignment):" FontWeight="Bold" Margin="0,10,0,5"/>
+        <ComboBox Grid.Row="3" ItemsSource="{Binding ToleranceOptions}" 
+                  SelectedItem="{Binding SelectedTolerance}" 
+                  DisplayMemberPath="DisplayName"/>
+
+        <TextBlock Grid.Row="4" Grid.ColumnSpan="3" Text="4. Báo cáo lỗi:" FontWeight="Bold" Margin="0,15,0,5"/>
+        <DataGrid Grid.Row="5" Grid.ColumnSpan="3" ItemsSource="{Binding ErrorReport}" AutoGenerateColumns="False" IsReadOnly="True">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="ID Revit" Binding="{Binding ElementIdVal}" Width="80"/>
+                <DataGridTextColumn Header="Loại Lỗi" Binding="{Binding ErrorType}" Width="120"/>
+                <DataGridTextColumn Header="Thông tin CAD" Binding="{Binding CadValue}" Width="*"/>
+                <DataGridTextColumn Header="Thông tin Revit" Binding="{Binding RevitValue}" Width="*"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <StackPanel Grid.Row="6" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
+            <TextBlock Text="Màu sắc: " FontWeight="Bold"/>
+            <TextBlock Text="■ Sai Size" Foreground="Red" Margin="5,0"/>
+            <TextBlock Text="■ Sai Vị trí" Foreground="#FFD700" Margin="5,0"/>
+            <TextBlock Text="■ Dư Dầm" Foreground="Cyan" Margin="5,0"/>
+            <TextBlock Text="■ OK" Foreground="Blue" Margin="5,0"/>
+        </StackPanel>
+
+        <StackPanel Grid.Row="7" Grid.ColumnSpan="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,15,0,0">
+            <Button Content="Sửa lỗi Kích thước" Command="{Binding FixErrorsCommand}" IsEnabled="{Binding CanFixErrors}" 
+                    Padding="10,5" Margin="0,0,10,0" Background="#C7F3C7"/>
+            <Button Content="Bắt đầu Kiểm tra" Command="{Binding RunAuditCommand}" Padding="10,5" FontWeight="Bold"/>
+        </StackPanel>
+    </Grid>
+</Window>

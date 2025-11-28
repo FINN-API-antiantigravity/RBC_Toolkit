@@ -18,4 +18,8 @@
     <Reference Include="System.Xaml" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Folder Include="Converters\" />
+  </ItemGroup>
+
 </Project>
