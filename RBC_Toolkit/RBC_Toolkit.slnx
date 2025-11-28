@@ -5,11 +5,14 @@
   </Configurations>
   <Project Path="../src/RBC.Core/RBC.Core.csproj">
     <Platform Solution="*|x64" Project="x64" />
+    <Platform Solution="Debug|Any CPU" Project="x64" />
   </Project>
   <Project Path="../src/RBC.Revit/RBC.Revit.csproj">
     <Platform Solution="*|x64" Project="x64" />
+    <Platform Solution="Debug|Any CPU" Project="x64" />
   </Project>
   <Project Path="../src/RBC.UI/RBC.UI.csproj">
     <Platform Solution="*|x64" Project="x64" />
+    <Platform Solution="Debug|Any CPU" Project="x64" />
   </Project>
 </Solution>
