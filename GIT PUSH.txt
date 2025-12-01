@@ -1,0 +1,3 @@
+git add .
+git commit -m "Hoan thanh cau hinh Build Events va UI hien thi tot"
+git push
