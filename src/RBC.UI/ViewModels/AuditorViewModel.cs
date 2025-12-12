@@ -3,18 +3,32 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows.Input;
-using RBC.Core.Models;
+using System.Windows;
+using System.IO;
+using System.Text;
+using RBC.Core.Interfaces;
+using RBC.Core.Features.Auditor.Models;
 using RBC.Core.Mvvm;
 
 namespace RBC.UI.ViewModels
 {
-    public class AuditorViewModel : ViewModelBase
+    public class AuditorViewModel : BaseViewModel
     {
-        // Các biến lưu trữ dữ liệu
+        private readonly IAuditorService _service;
+
+        // Delegate để gọi các hành động bên Revit
+        private readonly Action<string> _zoomAction;
+        private readonly Action _runAuditAction;
+        private readonly Action _runFixAction;
+
+        // --- PROPERTIES (Khai báo đầy đủ để tránh lỗi) ---
         public ObservableCollection<LayerItem> BeamLayers { get; set; }
         public ObservableCollection<LayerItem> TextLayers { get; set; }
+
+        // [QUAN TRỌNG] Biến này thiếu sẽ gây lỗi build
+        public ObservableCollection<BeamAuditResult> ErrorReport { get; set; }
+
         public ObservableCollection<ToleranceSetting> ToleranceOptions { get; set; }
-        public ObservableCollection<AuditResultItem> ErrorReport { get; set; }
 
         private ToleranceSetting _selectedTolerance;
         public ToleranceSetting SelectedTolerance
@@ -23,89 +37,88 @@ namespace RBC.UI.ViewModels
             set { _selectedTolerance = value; OnPropertyChanged(); }
         }
 
-        private bool _canFixErrors;
-        public bool CanFixErrors
+        private BeamAuditResult _selectedResult;
+        public BeamAuditResult SelectedResult
         {
-            get => _canFixErrors;
-            set { _canFixErrors = value; OnPropertyChanged(); }
+            get => _selectedResult;
+            set
+            {
+                _selectedResult = value;
+                OnPropertyChanged();
+                // Kích hoạt Zoom khi chọn dòng
+                if (_selectedResult != null) _zoomAction?.Invoke(_selectedResult.ElementId);
+            }
         }
 
-        // Các lệnh (Command) để nút bấm gọi tới
         public ICommand RunAuditCommand { get; }
         public ICommand FixErrorsCommand { get; }
-        public ICommand PickLineLayerCommand { get; }
-        public ICommand PickTextLayerCommand { get; }
-        public ICommand ExportCommand { get; } // Tạm thời để trống logic export
 
-        // Biến cờ để báo cho Revit biết người dùng muốn làm gì
-        public bool WasRunClicked { get; private set; }
-        public PickMode PickModeToRun { get; set; }
-        public Action RequestClose { get; set; } // Hàm đóng cửa sổ
-
-        // Constructor (Khởi tạo)
-        public AuditorViewModel()
+        // --- CONSTRUCTOR ---
+        public AuditorViewModel(IAuditorService service, Action<string> zoomAction, Action runAuditAction, Action runFixAction)
         {
+            _service = service;
+            _zoomAction = zoomAction;
+            _runAuditAction = runAuditAction;
+            _runFixAction = runFixAction;
+
+            // Khởi tạo các list
             BeamLayers = new ObservableCollection<LayerItem>();
             TextLayers = new ObservableCollection<LayerItem>();
-            ErrorReport = new ObservableCollection<AuditResultItem>();
-            ToleranceOptions = new ObservableCollection<ToleranceSetting>();
+            ErrorReport = new ObservableCollection<BeamAuditResult>();
 
-            PopulateToleranceOptions();
+            ToleranceOptions = new ObservableCollection<ToleranceSetting>
+            {
+                new ToleranceSetting { DisplayName = "5 mm (Default)", ValueInFeet = 5.0 / 304.8 },
+                new ToleranceSetting { DisplayName = "10 mm", ValueInFeet = 10.0 / 304.8 },
+                new ToleranceSetting { DisplayName = "Exact (0 mm)", ValueInFeet = 0 }
+            };
+            SelectedTolerance = ToleranceOptions[0];
 
-            // Khởi tạo các lệnh
-            RunAuditCommand = new RelayCommand<object>(_ => CanRunAudit(), _ => RunAudit());
-            PickLineLayerCommand = new RelayCommand<object>(_ => true, _ => SetPickMode(PickMode.Line));
-            PickTextLayerCommand = new RelayCommand<object>(_ => true, _ => SetPickMode(PickMode.Text));
-            FixErrorsCommand = new RelayCommand<object>(_ => CanFixErrors, _ => FixErrors());
+            LoadData();
+
+            // Gán Command
+            RunAuditCommand = new RelayCommand<object>(p => true, p => _runAuditAction?.Invoke());
+            FixErrorsCommand = new RelayCommand<object>(p => true, p => _runFixAction?.Invoke());
         }
 
-        // Các hàm xử lý logic
-        private void PopulateToleranceOptions()
+        // --- HELPER METHODS ---
+        private void LoadData()
         {
-            ToleranceOptions.Add(new ToleranceSetting { DisplayName = "10 mm", ValueInFeet = 10.0 / 304.8 });
-            ToleranceOptions.Add(new ToleranceSetting { DisplayName = "5 mm", ValueInFeet = 5.0 / 304.8 });
-            ToleranceOptions.Add(new ToleranceSetting { DisplayName = "3 mm", ValueInFeet = 3.0 / 304.8 });
-            ToleranceOptions.Add(new ToleranceSetting { DisplayName = "1 mm", ValueInFeet = 1.0 / 304.8 });
-            ToleranceOptions.Add(new ToleranceSetting { DisplayName = "0 mm (Exact)", ValueInFeet = 0.0 });
-            SelectedTolerance = ToleranceOptions.FirstOrDefault(t => t.DisplayName.StartsWith("5"));
+            var lines = _service.GetExplodedLineStyles();
+            var texts = _service.GetVisibleTextTypes();
+
+            BeamLayers.Clear();
+            foreach (var n in lines) BeamLayers.Add(new LayerItem { Name = n, IsSelected = false });
+
+            TextLayers.Clear();
+            foreach (var n in texts) TextLayers.Add(new LayerItem { Name = n, IsSelected = false });
         }
 
-        private bool CanRunAudit()
-        {
-            return BeamLayers.Any(l => l.IsSelected) && TextLayers.Any(l => l.IsSelected);
-        }
+        // Các hàm getter để Handler lấy dữ liệu
+        public List<string> GetSelectedLines() => BeamLayers.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        public List<string> GetSelectedTexts() => TextLayers.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        public double GetTolerance() => SelectedTolerance.ValueInFeet;
 
-        private void RunAudit()
+        public void ExportReport(List<BeamAuditResult> results)
         {
-            WasRunClicked = true;
-            PickModeToRun = PickMode.None;
-            RequestClose?.Invoke();
-        }
-
-        private void SetPickMode(PickMode mode)
-        {
-            WasRunClicked = false;
-            PickModeToRun = mode;
-            RequestClose?.Invoke();
-        }
-
-        private void FixErrors()
-        {
-            // Logic gọi External Event sửa lỗi sẽ được kích hoạt từ bên Revit
-            // Ở đây chỉ cần đóng window và báo hiệu
-            // (Sẽ bổ sung logic kích hoạt Event sau)
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), $"RBC_Report_{DateTime.Now:yyyyMMddHHmmss}.csv");
+                using (StreamWriter sw = new StreamWriter(path, false, Encoding.UTF8))
+                {
+                    sw.WriteLine("ID,Trang Thai,CAD,Revit");
+                    foreach (var r in results)
+                        sw.WriteLine($"{r.ElementId},{r.Status},\"{r.CadInfo}\",\"{r.RevitInfo}\"");
+                }
+                System.Diagnostics.Process.Start(path);
+            }
+            catch { }
         }
     }
 
-    // Class phụ cho Layer (để hiển thị Checkbox)
-    public class LayerItem : ViewModelBase
+    public class ToleranceSetting
     {
-        public string Name { get; set; }
-        private bool _isSelected;
-        public bool IsSelected
-        {
-            get => _isSelected;
-            set { _isSelected = value; OnPropertyChanged(); }
-        }
+        public string DisplayName { get; set; }
+        public double ValueInFeet { get; set; }
     }
 }

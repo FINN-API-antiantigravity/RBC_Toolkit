@@ -27,7 +27,6 @@
 
 	<ItemGroup>
 	  <Folder Include="Commands\Management\" />
-	  <Folder Include="Commands\Structure\" />
 	</ItemGroup>
 
 	<Target Name="PostBuild" AfterTargets="PostBuildEvent">

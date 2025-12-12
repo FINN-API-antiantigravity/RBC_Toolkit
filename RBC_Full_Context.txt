@@ -1,0 +1,2975 @@
+﻿=== RBC PROJECT STRUCTURE ===
+\RBC_Toolkit
+\src
+\src\RBC.Core
+\src\RBC.Revit
+\src\RBC.Revit.2025
+\src\RBC.UI
+\src\RBC.Core\Features
+\src\RBC.Core\Interfaces
+\src\RBC.Core\Models
+\src\RBC.Core\Mvvm
+\src\RBC.Core\Utils
+\src\RBC.Core\ViewModels
+\src\RBC.Core\Features\Auditor
+\src\RBC.Core\Features\Auditor\Models
+\src\RBC.Revit\Commands
+\src\RBC.Revit\Handlers
+\src\RBC.Revit\Models
+\src\RBC.Revit\Services
+\src\RBC.Revit\Utils
+\src\RBC.Revit\Commands\Management
+\src\RBC.Revit\Commands\Structure
+\src\RBC.UI\Assets
+\src\RBC.UI\Converters
+\src\RBC.UI\ViewModels
+\src\RBC.UI\Views
+
+=== SOURCE CODE CONTENTS ===
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Features\Auditor\Models\AuditorModels.cs
+--------------------------------------------------
+
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace RBC.Core.Features.Auditor.Models
+{
+    // Class đại diện cho Layer CAD (Line Style hoặc Text Type) hiển thị lên UI
+    public class LayerItem : INotifyPropertyChanged
+    {
+        public string Name { get; set; }
+
+        private bool _isSelected;
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set { _isSelected = value; OnPropertyChanged(); }
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        protected void OnPropertyChanged([CallerMemberName] string p = null)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(p));
+    }
+
+    // [QUAN TRỌNG]: Tên class chuẩn là BeamAuditResult
+    public class BeamAuditResult
+    {
+        public string Status { get; set; }
+        public string ElementId { get; set; }
+        public string CadInfo { get; set; }
+        public string RevitInfo { get; set; }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Interfaces\IAuditorService.cs
+--------------------------------------------------
+
+using System.Collections.Generic;
+using RBC.Core.Features.Auditor.Models;
+
+namespace RBC.Core.Interfaces
+{
+    public interface IAuditorService
+    {
+        List<string> GetExplodedLineStyles();
+        List<string> GetVisibleTextTypes();
+        List<BeamAuditResult> RunAudit(List<string> selectedLines, List<string> selectedTexts, double toleranceFeet);
+
+        // [MỚI] Hàm tô màu dầm
+        void ColorizeElements(List<BeamAuditResult> results);
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Models\AuditSettings.cs
+--------------------------------------------------
+
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace RBC.Core.Models
+{
+    // Class lưu trữ thông tin dung sai (Ví dụ: 5mm, 10mm)
+    public class ToleranceSetting : INotifyPropertyChanged
+    {
+        public string DisplayName { get; set; } // Tên hiển thị (ví dụ: "5 mm")
+        public double ValueInFeet { get; set; } // Giá trị quy đổi ra Feet để Revit hiểu
+
+        // Phần này giúp giao diện tự cập nhật khi bạn chọn số khác
+        public event PropertyChangedEventHandler PropertyChanged;
+        protected void OnPropertyChanged([CallerMemberName] string propertyName = null)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Models\Enums.cs
+--------------------------------------------------
+
+namespace RBC.Core.Models
+{
+    // Trạng thái kiểm tra dầm (Màu sắc hiển thị)
+    public enum BeamAuditStatus
+    {
+        Pending,                // Chưa chạy
+        WrongSize_Red,          // Sai kích thước (Màu Đỏ)
+        Passed_To_Phase2,       // Đúng size, chờ check vị trí
+        CorrectPosition_Blue,   // Đúng vị trí (Màu Xanh dương)
+        WrongPosition_Yellow,   // Sai vị trí/Lệch tim (Màu Vàng)
+        MissingLine_Cyan        // Dư dầm/Không thấy nét CAD (Màu Xanh lơ)
+    }
+
+    // Chế độ chọn đối tượng
+    public enum PickMode
+    {
+        None,
+        Line,   // Chọn Line CAD
+        Text    // Chọn Text CAD
+    }
+
+    // Hướng của dầm (Ngang/Dọc/Xiên)
+    public enum BeamVectorOrientation
+    {
+        Horizontal, // Ngang
+        Vertical,   // Dọc
+        Angled,     // Xiên
+        Unknown     // Không rõ
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Models\ReportData.cs
+--------------------------------------------------
+
+namespace RBC.Core.Models
+{
+    // Một dòng kết quả trong bảng báo cáo lỗi
+    public class AuditResultItem
+    {
+        public string ErrorType { get; set; }       // Cột "Lỗi"
+        public long ElementIdVal { get; set; }      // Cột "ID Dầm"
+        public string CadValue { get; set; }        // Cột "Thông tin CAD"
+        public string RevitValue { get; set; }      // Cột "Thông tin Revit"
+
+        // Hàm tạo nhanh dữ liệu
+        public AuditResultItem(string type, long id, string cad, string rev)
+        {
+            ErrorType = type;
+            ElementIdVal = id;
+            CadValue = cad;
+            RevitValue = rev;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Models\WallAttachReport.cs
+--------------------------------------------------
+
+using System;
+
+namespace RBC.Core.Models
+{
+    public enum AttachStatus
+    {
+        Success,
+        NoTargetFound,
+        ComplexConflict,
+        Error
+    }
+
+    public class WallAttachReport
+    {
+        public string WallId { get; set; }
+        public string WallType { get; set; }
+        public double OldOffset { get; set; }
+        public double NewOffset { get; set; }
+        public AttachStatus Status { get; set; }
+        public string Note { get; set; }
+
+        public bool HasChanged => Math.Abs(OldOffset - NewOffset) > 0.001;
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Mvvm\BaseViewModel.cs
+--------------------------------------------------
+
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace RBC.Core.Mvvm
+{
+    // Class cha cho tất cả ViewModel, xử lý việc thông báo thay đổi dữ liệu lên giao diện
+    public class BaseViewModel : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        protected void OnPropertyChanged([CallerMemberName] string propertyName = null)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
+
+        protected bool SetProperty<T>(ref T storage, T value, [CallerMemberName] string propertyName = null)
+        {
+            if (EqualityComparer<T>.Default.Equals(storage, value))
+                return false;
+
+            storage = value;
+            OnPropertyChanged(propertyName);
+            return true;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Mvvm\RelayCommand.cs
+--------------------------------------------------
+
+using System;
+using System.Windows.Input;
+
+namespace RBC.Core.Mvvm
+{
+    // Class chuyên xử lý sự kiện Click nút bấm cho WPF
+    public class RelayCommand<T> : ICommand
+    {
+        private readonly Predicate<T> _canExecute;
+        private readonly Action<T> _execute;
+
+        public RelayCommand(Predicate<T> canExecute, Action<T> execute)
+        {
+            _canExecute = canExecute;
+            _execute = execute;
+        }
+
+        public event EventHandler CanExecuteChanged
+        {
+            add { CommandManager.RequerySuggested += value; }
+            remove { CommandManager.RequerySuggested -= value; }
+        }
+
+        public bool CanExecute(object parameter) => _canExecute == null || _canExecute((T)parameter);
+        public void Execute(object parameter) => _execute((T)parameter);
+    }
+
+    // Helper giả lập CommandManager (vì Core không có thư viện đồ họa)
+    internal static class CommandManager
+    {
+        public static event EventHandler RequerySuggested;
+        internal static void InvalidateRequerySuggested() => RequerySuggested?.Invoke(null, EventArgs.Empty);
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\Mvvm\ViewModelBase.cs
+--------------------------------------------------
+
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace RBC.Core.Mvvm
+{
+    // Class cha, giúp các biến tự động báo tin cho giao diện khi thay đổi giá trị
+    public class ViewModelBase : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        protected virtual void OnPropertyChanged([CallerMemberName] string propertyName = null)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\ViewModels\ViewModelBase.cs
+--------------------------------------------------
+
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace RBC.Core.ViewModels
+{
+    public class ViewModelBase : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+        protected virtual void OnPropertyChanged([CallerMemberName] string propertyName = null)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Core\ViewModels\WallTypeItemViewModel.cs
+--------------------------------------------------
+
+using System.Collections.Generic;
+
+namespace RBC.Core.ViewModels
+{
+    public class WallTypeItemViewModel : ViewModelBase
+    {
+        private bool _isSelected;
+        public string TypeName { get; set; }
+        public int Count { get; set; }
+        public bool IsStructural { get; set; }
+        public List<long> WallIds { get; set; }
+
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (_isSelected != value)
+                {
+                    _isSelected = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Commands\Structure\Cmd_BeamAuditor.cs
+--------------------------------------------------
+
+// ... (Các using cũ giữ nguyên)
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using RBC.Revit.Handlers; // Thêm namespace này
+
+namespace RBC.Revit.Commands.Structure
+{
+    [Transaction(TransactionMode.Manual)]
+    public class Cmd_BeamAuditor : IExternalCommand
+    {
+        public static AuditorView _viewInstance;
+
+        // Handlers
+        private static ZoomHandler _zoomHandler;
+        private static ExternalEvent _zoomEvent;
+
+        private static AuditHandler _auditHandler;
+        private static ExternalEvent _auditEvent;
+
+        // [MỚI] Fix Handler
+        private static FixHandler _fixHandler;
+        private static ExternalEvent _fixEvent;
+
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+
+            if (_viewInstance != null && _viewInstance.IsLoaded)
+            {
+                _viewInstance.Activate();
+                return Result.Succeeded;
+            }
+
+            // 1. Init Service
+            var auditorService = new AuditorService(uidoc);
+
+            // 2. Init Handlers
+            if (_zoomHandler == null) _zoomHandler = new ZoomHandler();
+            if (_zoomEvent == null) _zoomEvent = ExternalEvent.Create(_zoomHandler);
+
+            if (_auditHandler == null) _auditHandler = new AuditHandler();
+            if (_auditEvent == null) _auditEvent = ExternalEvent.Create(_auditHandler);
+
+            // [MỚI] Khởi tạo Fix Handler
+            if (_fixHandler == null) _fixHandler = new FixHandler();
+            if (_fixEvent == null) _fixEvent = ExternalEvent.Create(_fixHandler);
+
+            // 3. Define Actions
+            Action<string> zoomAction = (id) => { _zoomHandler.SetTarget(id); _zoomEvent.Raise(); };
+
+            Action runAuditAction = () =>
+            {
+                if (_viewInstance.DataContext is AuditorViewModel vm)
+                {
+                    if (vm.GetSelectedLines().Count == 0 || vm.GetSelectedTexts().Count == 0)
+                    {
+                        System.Windows.MessageBox.Show("Vui lòng chọn Layer trước!", "Cảnh báo");
+                        return;
+                    }
+                    _auditHandler.Setup(vm, auditorService);
+                    _auditHandler.SelectedLines = vm.GetSelectedLines();
+                    _auditHandler.SelectedTexts = vm.GetSelectedTexts();
+                    _auditHandler.ToleranceFeet = vm.GetTolerance();
+                    _auditEvent.Raise();
+                }
+            };
+
+            // [MỚI] Action Fix
+            Action runFixAction = () =>
+            {
+                if (_viewInstance.DataContext is AuditorViewModel vm)
+                {
+                    // Lấy danh sách lỗi màu Đỏ
+                    var errors = vm.ErrorReport.Where(x => x.Status == "Red").ToList();
+                    if (errors.Count == 0)
+                    {
+                        System.Windows.MessageBox.Show("Không có lỗi kích thước nào để sửa.", "Thông báo");
+                        return;
+                    }
+
+                    _fixHandler.Setup(vm, errors);
+                    _fixEvent.Raise();
+                }
+            };
+
+            // 4. Init VM (Thêm tham số thứ 4)
+            var viewModel = new AuditorViewModel(auditorService, zoomAction, runAuditAction, runFixAction);
+            _viewInstance = new AuditorView(viewModel);
+
+            var helper = new WindowInteropHelper(_viewInstance);
+            helper.Owner = commandData.Application.MainWindowHandle;
+
+            _viewInstance.Show();
+
+            return Result.Succeeded;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Commands\AttachWallCommand.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;            // Thêm namespace IO
+using System.Linq;
+using System.Reflection;    // Thêm namespace Reflection
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using RBC.Core.Models;
+using RBC.Core.ViewModels;
+using RBC.Revit.Services;
+using RBC.UI.ViewModels;
+using RBC.UI;               // Namespace chứa AttachWallView
+
+namespace RBC.Revit.Commands
+{
+    [Transaction(TransactionMode.Manual)]
+    public class AttachWallCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            // --- [FIX LOADER] ÉP BUỘC NẠP ĐÚNG DLL RBC.UI ---
+            // Đoạn này khắc phục triệt để lỗi TypeLoadException
+            try
+            {
+                // Lấy đường dẫn thư mục chứa file RBC.Revit.dll hiện tại
+                string assemblyFolder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                // Trỏ đích danh vào file RBC.UI.dll nằm cùng thư mục
+                string uiPath = Path.Combine(assemblyFolder, "RBC.UI.dll");
+
+                if (File.Exists(uiPath))
+                {
+                    // Nạp thủ công file DLL này vào bộ nhớ
+                    Assembly.LoadFrom(uiPath);
+                }
+            }
+            catch
+            {
+                // Nếu đã nạp rồi hoặc lỗi quyền truy cập thì bỏ qua, để Revit tự xử lý
+            }
+            // ----------------------------------------------------
+
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            Document doc = uidoc.Document;
+
+            // 1. Khởi tạo Services
+            var selectionService = new SelectionService();
+            var scoutService = new RayTraceScout();
+            var analyzerService = new GeometryAnalyzer();
+
+            // 2. Lấy dữ liệu đầu vào
+            List<WallTypeItemViewModel> data;
+            if (uidoc.ActiveView.ViewType == ViewType.ThreeD)
+            {
+                try
+                {
+                    var selection = uidoc.Selection.PickObjects(Autodesk.Revit.UI.Selection.ObjectType.Element, "Quét chọn tường cần Attach");
+                    var ids = selection.Select(r => r.ElementId).ToList();
+                    data = selectionService.GetGroupedWalls(doc, ids);
+                }
+                catch { return Result.Cancelled; }
+            }
+            else
+            {
+                data = selectionService.GetGroupedWalls(doc);
+            }
+
+            if (data == null || data.Count == 0)
+            {
+                TaskDialog.Show("RBC Toolkit", "Không tìm thấy tường nào phù hợp.");
+                return Result.Succeeded;
+            }
+
+            // 3. Action Run (Logic chính - Hybrid V2)
+            Action<List<WallTypeItemViewModel>> onRunAction = (selectedGroups) =>
+            {
+                // Gom ID tường
+                List<ElementId> wallIdsToProcess = new List<ElementId>();
+                foreach (var group in selectedGroups)
+                {
+#if REVIT2024_OR_GREATER
+                    wallIdsToProcess.AddRange(group.WallIds.Select(id => new ElementId(id)));
+#else
+#pragma warning disable CS0618
+                    wallIdsToProcess.AddRange(group.WallIds.Select(id => new ElementId((long)id)));
+#pragma warning restore CS0618
+#endif
+                }
+
+                List<WallAttachReport> reports = new List<WallAttachReport>();
+                Dictionary<ElementId, double> calculatedOffsets = new Dictionary<ElementId, double>();
+
+                // --- PHASE 1: TÍNH TOÁN (READ-ONLY / ROLLBACK) ---
+                using (TransactionGroup tg = new TransactionGroup(doc, "RBC: Calculation Phase"))
+                {
+                    tg.Start();
+
+                    // A. Tạo View Bóng Ma
+                    View3D tempView = null;
+                    using (Transaction tView = new Transaction(doc, "Create Temp View"))
+                    {
+                        tView.Start();
+                        tempView = CreateTransientView(doc, doc.ActiveView);
+                        tView.Commit();
+                    }
+
+                    if (tempView == null)
+                    {
+                        TaskDialog.Show("Lỗi", "Không tạo được View phân tích.");
+                        tg.RollBack();
+                        return;
+                    }
+
+                    // B. Chạy vòng lặp tính toán
+                    foreach (ElementId wId in wallIdsToProcess)
+                    {
+                        Wall wall = doc.GetElement(wId) as Wall;
+                        if (wall == null) continue;
+
+                        double currentOffset = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET).AsDouble();
+
+                        var report = new WallAttachReport
+                        {
+                            WallId = wall.Id.ToString(),
+                            WallType = wall.Name,
+                            OldOffset = currentOffset
+                        };
+
+                        // Guard 1: Group & Level
+                        if (wall.GroupId != ElementId.InvalidElementId)
+                        {
+                            report.Status = AttachStatus.Error;
+                            report.Note = "Tường trong Group. Vui lòng Ungroup.";
+                            reports.Add(report);
+                            continue;
+                        }
+
+                        // Lấy đáy tường thực tế (Fix lỗi 22800)
+                        BoundingBoxXYZ box = wall.get_BoundingBox(null);
+                        if (box == null)
+                        {
+                            report.Status = AttachStatus.Error;
+                            report.Note = "Lỗi Geometry (BoundingBox null).";
+                            reports.Add(report);
+                            continue;
+                        }
+                        double currentBottomZ = box.Min.Z;
+
+                        try
+                        {
+                            // BƯỚC 1: TRINH SÁT (SCOUT)
+                            ScoutResult scout = scoutService.Scout(doc, wall, tempView);
+                            double finalTargetZ = -99999;
+                            bool success = false;
+
+                            if (scout.Decision == ScoutDecision.FastPath)
+                            {
+                                // Fast Path: Lấy luôn cao độ trung bình
+                                finalTargetZ = scout.AverageElevation;
+                                success = true;
+                                report.Note = "Fast Path (Sàn phẳng)";
+                            }
+                            else if (scout.Decision == ScoutDecision.SlowPath)
+                            {
+                                // Slow Path: Chạy Boolean
+                                double? booleanZ = analyzerService.AnalyzeContactArea(doc, wall, scout.Candidates, scout.MaxDistance);
+
+                                if (booleanZ.HasValue)
+                                {
+                                    finalTargetZ = booleanZ.Value;
+                                    success = true;
+                                    report.Note = "Slow Path (Diện tích)";
+                                }
+                                else
+                                {
+                                    report.Note = "Slow Path thất bại.";
+                                }
+                            }
+                            else
+                            {
+                                report.Note = scout.Message;
+                            }
+
+                            if (success)
+                            {
+                                // --- CÔNG THỨC MỚI: TÍNH DELTA ---
+                                double delta = finalTargetZ - currentBottomZ;
+                                double newOffset = currentOffset + delta;
+
+                                calculatedOffsets.Add(wId, newOffset);
+                                report.NewOffset = newOffset;
+                                report.Status = AttachStatus.Success;
+                            }
+                            else
+                            {
+                                calculatedOffsets.Add(wId, currentOffset);
+                                report.NewOffset = currentOffset;
+                                report.Status = AttachStatus.NoTargetFound;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            report.Status = AttachStatus.Error;
+                            report.Note = "Lỗi tính toán: " + ex.Message;
+                        }
+
+                        reports.Add(report);
+                    }
+
+                    // C. HỦY VIEW (ROLLBACK)
+                    tg.RollBack();
+                }
+
+                // --- PHASE 2: THI HÀNH (EXECUTION) ---
+                int successCount = 0;
+                using (Transaction t = new Transaction(doc, "RBC: Attach Base Wall"))
+                {
+                    t.Start();
+
+                    foreach (var kvp in calculatedOffsets)
+                    {
+                        ElementId wId = kvp.Key;
+                        double offset = kvp.Value;
+
+                        Wall wall = doc.GetElement(wId) as Wall;
+                        if (wall == null) continue;
+
+                        // Guard 2: Safety Offset Limit (> 2m)
+                        if (Math.Abs(offset) > (2000.0 / 304.8))
+                        {
+                            var r = reports.FirstOrDefault(x => x.WallId == wall.Id.ToString());
+                            if (r != null)
+                            {
+                                r.Status = AttachStatus.ComplexConflict;
+                                r.Note += " -> CẢNH BÁO: Offset > 2m. Đã hủy.";
+                            }
+                            continue;
+                        }
+
+                        // Apply
+                        // Chỉ set nếu thay đổi > 1mm
+                        double current = wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET).AsDouble();
+                        if (Math.Abs(current - offset) > 0.003)
+                        {
+                            wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET).Set(offset);
+                            successCount++;
+                        }
+                    }
+
+                    t.Commit();
+                }
+
+                TaskDialog.Show("Kết quả", $"Đã xử lý {wallIdsToProcess.Count} tường.\nThành công: {successCount}");
+
+                if (reports.Any(r => r.Status != AttachStatus.Success || r.Note.Contains("CẢNH BÁO")))
+                {
+                    ReportService.ExportToCsv(reports, "BaseWall_Hybrid");
+                }
+            };
+
+            var viewModel = new AttachWallViewModel(data, onRunAction);
+            var view = new AttachWallView { DataContext = viewModel };
+            view.ShowDialog();
+
+            return Result.Succeeded;
+        }
+
+        // Tạo View Bóng Ma
+        private View3D CreateTransientView(Document doc, View activeView)
+        {
+            var viewFamilyType = new FilteredElementCollector(doc)
+                .OfClass(typeof(ViewFamilyType))
+                .Cast<ViewFamilyType>()
+                .FirstOrDefault(x => x.ViewFamily == ViewFamily.ThreeDimensional);
+
+            View3D view = View3D.CreateIsometric(doc, viewFamilyType.Id);
+            view.Name = "RBC_Temp_" + Guid.NewGuid().ToString();
+
+            view.DetailLevel = ViewDetailLevel.Fine;
+            view.Discipline = ViewDiscipline.Coordination;
+
+            // Đồng bộ Phase
+            try
+            {
+                Parameter paramPhase = view.get_Parameter(BuiltInParameter.VIEW_PHASE);
+                Parameter activePhase = activeView.get_Parameter(BuiltInParameter.VIEW_PHASE);
+                if (paramPhase != null && activePhase != null)
+                {
+                    paramPhase.Set(activePhase.AsElementId());
+                }
+            }
+            catch { }
+
+            return view;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Commands\Cmd_AnalyzeExplodedCad.cs
+--------------------------------------------------
+
+using System;
+using System.Text;
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Selection;
+
+namespace RBC.Revit.Commands
+{
+    [Transaction(TransactionMode.Manual)]
+    public class Cmd_AnalyzeExplodedCad : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            Document doc = uidoc.Document;
+
+            try
+            {
+                // 1. Chọn đối tượng cần soi
+                Reference refElem = uidoc.Selection.PickObject(ObjectType.Element, "Chọn Line hoặc Text (từ CAD Explode) để phân tích");
+                Element elem = doc.GetElement(refElem);
+
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("=== PHÂN TÍCH ĐỐI TƯỢNG CAD ===");
+                sb.AppendLine($"Class Type: {elem.GetType().Name}");
+                sb.AppendLine($"Category: {elem.Category?.Name}");
+                sb.AppendLine($"ID: {elem.Id}");
+
+                // 2. Phân tích nếu là Line (CurveElement)
+                if (elem is CurveElement curveElem)
+                {
+                    sb.AppendLine("\n--- THÔNG TIN LINE (NÉT VẼ) ---");
+
+                    // Kiểm tra LineStyle
+                    ElementId styleId = curveElem.LineStyle.Id;
+                    GraphicsStyle gs = doc.GetElement(styleId) as GraphicsStyle;
+
+                    if (gs != null)
+                    {
+                        sb.AppendLine($"GraphicsStyle Name (Tên Layer): '{gs.Name}'");
+                        sb.AppendLine($"GraphicsStyle Category: '{gs.GraphicsStyleCategory.Name}'");
+
+                        // Kiểm tra Parent Category (Quan trọng để lọc)
+                        if (gs.GraphicsStyleCategory.Parent != null)
+                        {
+                            sb.AppendLine($"Parent Category: '{gs.GraphicsStyleCategory.Parent.Name}'");
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine("LineStyle: Null hoặc không xác định.");
+                    }
+
+                    // Kiểm tra loại đường (Model hay Detail)
+                    if (elem is ModelCurve) sb.AppendLine("Loại: Model Line (3D)");
+                    else if (elem is DetailCurve) sb.AppendLine("Loại: Detail Line (2D)");
+                }
+                // 3. Phân tích nếu là Text (TextNote)
+                else if (elem is TextNote textNote)
+                {
+                    sb.AppendLine("\n--- THÔNG TIN TEXT ---");
+                    sb.AppendLine($"Nội dung: '{textNote.Text}'");
+
+                    TextNoteType type = doc.GetElement(textNote.GetTypeId()) as TextNoteType;
+                    if (type != null)
+                    {
+                        sb.AppendLine($"Type Name: '{type.Name}'");
+                        sb.AppendLine($"Family Name: '{type.FamilyName}'");
+                    }
+                }
+
+                // 4. Kiểm tra xem có bị Group hay Pin không? (CAD nổ thường hay bị Group)
+                sb.AppendLine($"\nGroupId: {elem.GroupId}");
+                sb.AppendLine($"Pinned: {elem.Pinned}");
+
+                TaskDialog.Show("RBC Deep Scanner", sb.ToString());
+                return Result.Succeeded;
+            }
+            catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+            {
+                return Result.Cancelled;
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+                return Result.Failed;
+            }
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Commands\Cmd_DebugElementInfo.cs
+--------------------------------------------------
+
+using System;
+using System.Text;
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Selection;
+
+namespace RBC.Revit.Commands
+{
+    [Transaction(TransactionMode.Manual)]
+    public class Cmd_DebugElementInfo : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            Document doc = uidoc.Document;
+
+            try
+            {
+                // 1. Pick Object
+                Reference refElem = uidoc.Selection.PickObject(ObjectType.Element, "Chọn cấu kiện để kiểm tra thông tin");
+                Element elem = doc.GetElement(refElem);
+
+                if (elem == null) return Result.Failed;
+
+                // 2. Build Info
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("=== DEBUG INFO ===");
+                sb.AppendLine($"ID: {elem.Id}");
+                sb.AppendLine($"Name: {elem.Name}");
+                sb.AppendLine($"Category: {elem.Category?.Name}");
+
+                if (elem is FamilyInstance fi)
+                {
+                    sb.AppendLine($"\n--- FAMILY INFO ---");
+                    sb.AppendLine($"Family: {fi.Symbol.Family.Name}");
+                    sb.AppendLine($"Type: {fi.Symbol.Name}");
+
+                    // Check Instance Params
+                    sb.AppendLine($"\n--- INSTANCE PARAMS ---");
+                    CheckParam(elem, "b", sb);
+                    CheckParam(elem, "Width", sb);
+                    CheckParam(elem, "Rộng", sb);
+                    CheckParam(elem, "h", sb);
+                    CheckParam(elem, "Height", sb);
+                    CheckParam(elem, "Cao", sb);
+
+                    // Check Type Params
+                    sb.AppendLine($"\n--- TYPE PARAMS ---");
+                    CheckParam(fi.Symbol, "b", sb);
+                    CheckParam(fi.Symbol, "Width", sb);
+                    CheckParam(fi.Symbol, "Rộng", sb);
+                    CheckParam(fi.Symbol, "h", sb);
+                    CheckParam(fi.Symbol, "Height", sb);
+                    CheckParam(fi.Symbol, "Cao", sb);
+                }
+                else if (elem is TextNote tn)
+                {
+                    sb.AppendLine($"\n--- TEXT NOTE ---");
+                    sb.AppendLine($"Content: {tn.Text}");
+                    sb.AppendLine($"Type: {tn.TextNoteType.Name}");
+                }
+                else if (elem is CurveElement ce)
+                {
+                    sb.AppendLine($"\n--- CURVE ELEMENT ---");
+                    GraphicsStyle gs = ce.LineStyle as GraphicsStyle;
+                    sb.AppendLine($"Line Style: {gs?.Name ?? "N/A"}");
+                }
+
+                // 3. Show
+                TaskDialog.Show("RBC Debugger", sb.ToString());
+                return Result.Succeeded;
+            }
+            catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+            {
+                return Result.Cancelled;
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+                return Result.Failed;
+            }
+        }
+
+        private void CheckParam(Element e, string name, StringBuilder sb)
+        {
+            Parameter p = e.LookupParameter(name);
+            if (p != null)
+            {
+                string val = "";
+                if (p.StorageType == StorageType.Double) val = $"{p.AsDouble() * 304.8:F2} mm";
+                else if (p.StorageType == StorageType.String) val = p.AsString();
+                else val = p.AsValueString();
+
+                sb.AppendLine($"- {name}: {val} (HasValue: {p.HasValue})");
+            }
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Commands\DebugRayCommand.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+
+namespace RBC.Revit.Commands
+{
+    [Transaction(TransactionMode.Manual)]
+    public class DebugRayCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            Document doc = uidoc.Document;
+
+            // 1. Chọn tường
+            Reference r;
+            try { r = uidoc.Selection.PickObject(Autodesk.Revit.UI.Selection.ObjectType.Element, "CHỌN TƯỜNG ĐỂ KHÁM NGHIỆM"); }
+            catch { return Result.Cancelled; }
+
+            Wall wall = doc.GetElement(r) as Wall;
+            View3D view3D = doc.ActiveView as View3D;
+
+            if (view3D == null)
+            {
+                TaskDialog.Show("Lỗi", "Vui lòng chạy trên View 3D!");
+                return Result.Failed;
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine($"--- BÁO CÁO ĐIỀU TRA ---");
+            sb.AppendLine($"Wall ID: {wall.Id}");
+
+            // 2. PHÂN TÍCH HÌNH HỌC (GEOMETRY) - QUAN TRỌNG
+            // Lấy BoundingBox thực tế để biết tường đang nằm ở cao độ nào (bỏ qua Level)
+            BoundingBoxXYZ wallBox = wall.get_BoundingBox(null);
+            if (wallBox == null)
+            {
+                TaskDialog.Show("Lỗi", "Tường không có BoundingBox (Hình học bị lỗi).");
+                return Result.Failed;
+            }
+
+            double wallBottomZ = wallBox.Min.Z; // Cao độ đáy thực tế của tường
+            sb.AppendLine($"Cao độ đáy tường (Geometry Z): {wallBottomZ:F4} feet (~{wallBottomZ * 304.8:F0} mm)");
+
+            // Lấy tâm tường
+            LocationCurve loc = wall.Location as LocationCurve;
+            XYZ midPoint = loc.Curve.Evaluate(0.5, true);
+
+            // 3. TÍNH ĐIỂM BẮN (SỬA LẠI LOGIC)
+            // Bắt đầu từ đáy tường + 100mm (để chắc chắn nằm trong tường)
+            XYZ startPoint = new XYZ(midPoint.X, midPoint.Y, wallBottomZ + 0.5);
+            sb.AppendLine($"Điểm bắn tia (Start Point): {startPoint}");
+
+            // 4. KIỂM TRA 1: DÙNG TIA (RAYTRACE)
+            sb.AppendLine($"\n[TEST 1] BẮN TIA (ReferenceIntersector)");
+
+            ReferenceIntersector intersector = new ReferenceIntersector(view3D);
+            intersector.FindReferencesInRevitLinks = true;
+            intersector.TargetType = FindReferenceTarget.All;
+
+            XYZ direction = new XYZ(0, 0, -1);
+            var context = intersector.FindNearest(startPoint, direction);
+
+            // Vẽ tia để check visual
+            using (Transaction t = new Transaction(doc, "Draw Debug Ray"))
+            {
+                t.Start();
+                try
+                {
+                    // Vẽ tia dài 10m xuống dưới
+                    XYZ endPoint = startPoint + (direction * 30);
+                    Line line = Line.CreateBound(startPoint, endPoint);
+                    Plane plane = Plane.CreateByNormalAndOrigin(XYZ.BasisX, startPoint);
+                    SketchPlane sk = SketchPlane.Create(doc, plane);
+                    doc.Create.NewModelCurve(line, sk);
+                    sb.AppendLine("-> Đã vẽ tia ModelLine màu đỏ.");
+                }
+                catch { }
+                t.Commit();
+            }
+
+            if (context != null)
+            {
+                double distMm = context.Proximity * 304.8;
+                sb.AppendLine($"-> KẾT QUẢ: TRÚNG MỤC TIÊU! Cách {distMm:F1} mm");
+                Reference hitRef = context.GetReference();
+
+                if (hitRef.LinkedElementId != ElementId.InvalidElementId)
+                {
+                    sb.AppendLine($"-> LOẠI: ĐỐI TƯỢNG LINKED (ID: {hitRef.LinkedElementId})");
+                }
+                else
+                {
+                    Element localHit = doc.GetElement(hitRef.ElementId);
+                    sb.AppendLine($"-> LOẠI: FILE LOCAL - {localHit.Category.Name}");
+                }
+            }
+            else
+            {
+                sb.AppendLine("-> KẾT QUẢ: KHÔNG TRÚNG GÌ (NULL)");
+                sb.AppendLine("-> NHẬN ĐỊNH: View 3D không nhìn thấy dầm, hoặc dầm nằm lệch vị trí tia.");
+            }
+
+            // 5. KIỂM TRA 2: QUÉT VẬT LÝ (BRUTE FORCE SCAN) - MẠNH MẼ HƠN
+            // Phần này không dùng tia, mà dùng toán học để tìm xem có cái dầm nào nằm dưới chân tường không
+            sb.AppendLine($"\n[TEST 2] QUÉT VẬT LÝ (Deep Scan)");
+
+            // Tạo một hộp tìm kiếm nhỏ dưới chân tường
+            XYZ minPt = new XYZ(midPoint.X - 0.5, midPoint.Y - 0.5, wallBottomZ - 5.0); // Tìm sâu xuống 5 feet
+            XYZ maxPt = new XYZ(midPoint.X + 0.5, midPoint.Y + 0.5, wallBottomZ);
+            Outline searchBox = new Outline(minPt, maxPt);
+
+            // Lấy tất cả Revit Link
+            var links = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>();
+            int foundInLinks = 0;
+
+            foreach (var link in links)
+            {
+                Document linkDoc = link.GetLinkDocument();
+                if (linkDoc == null) continue;
+
+                // Biến đổi hộp tìm kiếm sang tọa độ của Link
+                Transform tf = link.GetTotalTransform();
+                Transform invTf = tf.Inverse;
+
+                // Vì Outline không transform được, ta dùng BoundingBoxIntersectsFilter nôm na
+                // Cách tốt nhất: Lấy dầm trong Link, biến đổi về Host và check
+
+                var structuralElements = new FilteredElementCollector(linkDoc)
+                    .OfClass(typeof(FamilyInstance)) // Dầm
+                    .OfCategory(BuiltInCategory.OST_StructuralFraming)
+                    .WhereElementIsNotElementType();
+
+                foreach (Element elem in structuralElements)
+                {
+                    // Lấy BBox của dầm trong không gian Host
+                    BoundingBoxXYZ elemBox = elem.get_BoundingBox(null);
+                    if (elemBox == null) continue;
+
+                    // Transform BBox này về toạ độ Host
+                    XYZ minInHost = tf.OfPoint(elemBox.Min);
+                    XYZ maxInHost = tf.OfPoint(elemBox.Max);
+
+                    // Kiểm tra xem điểm bắn (startPoint) có nằm trên mặt phẳng XY của dầm không
+                    // Logic đơn giản: X_Start nằm giữa X_Min/Max và Y_Start nằm giữa Y_Min/Max
+                    bool isUnderX = (startPoint.X >= Math.Min(minInHost.X, maxInHost.X)) && (startPoint.X <= Math.Max(minInHost.X, maxInHost.X));
+                    bool isUnderY = (startPoint.Y >= Math.Min(minInHost.Y, maxInHost.Y)) && (startPoint.Y <= Math.Max(minInHost.Y, maxInHost.Y));
+
+                    if (isUnderX && isUnderY)
+                    {
+                        // Kiểm tra Z: Dầm phải nằm dưới tường
+                        double beamTopZ = Math.Max(minInHost.Z, maxInHost.Z);
+                        if (beamTopZ <= wallBottomZ + 0.1) // Sai số tí
+                        {
+                            sb.AppendLine($"-> TÌM THẤY DẦM TIỀM NĂNG TRONG LINK: {link.Name}");
+                            sb.AppendLine($"   ID Dầm: {elem.Id}");
+                            sb.AppendLine($"   Cao độ mặt dầm (Host Z): {beamTopZ:F4}");
+                            sb.AppendLine($"   Khoảng hở với tường: {(wallBottomZ - beamTopZ) * 304.8:F1} mm");
+                            foundInLinks++;
+                        }
+                    }
+                }
+            }
+
+            if (foundInLinks == 0)
+            {
+                sb.AppendLine("-> KHÔNG TÌM THẤY Dầm nào nằm thẳng hàng dưới chân tường (kể cả quét ẩn).");
+                sb.AppendLine("-> NGHI VẤN: Tường và Dầm bị lệch vị trí trên mặt bằng (X,Y)?");
+            }
+
+            TaskDialog.Show("Kết quả Điều tra", sb.ToString());
+            return Result.Succeeded;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Handlers\AuditHandler.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using Autodesk.Revit.UI;
+using RBC.Core.Features.Auditor.Models;
+using RBC.Core.Interfaces;
+using RBC.UI.ViewModels;
+
+namespace RBC.Revit.Handlers
+{
+    public class AuditHandler : IExternalEventHandler
+    {
+        private AuditorViewModel _viewModel;
+        private IAuditorService _service;
+
+        // Dữ liệu đầu vào (được truyền từ ViewModel sang)
+        public List<string> SelectedLines { get; set; }
+        public List<string> SelectedTexts { get; set; }
+        public double ToleranceFeet { get; set; }
+
+        // Hàm thiết lập tham số trước khi chạy
+        public void Setup(AuditorViewModel vm, IAuditorService service)
+        {
+            _viewModel = vm;
+            _service = service;
+        }
+
+        public void Execute(UIApplication app)
+        {
+            try
+            {
+                // 1. CHẠY LOGIC TÍNH TOÁN (An toàn trên luồng Revit)
+                var results = _service.RunAudit(SelectedLines, SelectedTexts, ToleranceFeet);
+
+                // 2. CẬP NHẬT GIAO DIỆN (UI)
+                // Vì ObservableCollection phải được update, ta làm sạch và thêm lại
+                // Lưu ý: Việc update UI từ luồng Revit là an toàn
+                if (results != null && results.Count > 0)
+                {
+                    _viewModel.ErrorReport.Clear();
+                    foreach (var item in results)
+                    {
+                        _viewModel.ErrorReport.Add(item);
+                    }
+
+                    // 3. TÔ MÀU
+                    _service.ColorizeElements(results);
+
+                    // 4. HIỂN THỊ BÁO CÁO
+                    ShowSummary(results);
+                }
+                else
+                {
+                    MessageBox.Show("Đã chạy xong nhưng không tìm thấy kết quả nào.\nVui lòng kiểm tra lại Layer hoặc View.", "RBC Auditor");
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Lỗi khi chạy Audit: {ex.Message}", "Lỗi Fatal");
+            }
+        }
+
+        private void ShowSummary(List<BeamAuditResult> results)
+        {
+            int total = results.Count;
+            int pass = results.Count(x => x.Status == "Blue");
+            int failSize = results.Count(x => x.Status == "Red");
+            int posFail = results.Count(x => x.Status == "Yellow"); // Vàng là sai vị trí
+            int noData = results.Count(x => x.Status == "Cyan");
+
+            string msg = $"HOÀN THÀNH KIỂM TRA!\n" +
+                         $"-----------------------------\n" +
+                         $"Tổng số: {total}\n" +
+                         $"- ✔ Đúng: {pass}\n" +
+                         $"- ✖ Sai kích thước: {failSize}\n" +
+                         $"- ⚠ Sai vị trí: {posFail}\n" +
+                         $"- ? Thiếu dữ liệu: {noData}\n\n" +
+                         $"Bạn có muốn xuất file Excel không?";
+
+            if (MessageBox.Show(msg, "Kết quả RBC", MessageBoxButton.YesNo, MessageBoxImage.Information) == MessageBoxResult.Yes)
+            {
+                _viewModel.ExportReport(results);
+            }
+        }
+
+        public string GetName() => "RBC Audit Logic Handler";
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Handlers\FixBeamSizeHandler.cs
+--------------------------------------------------
+
+using System.Collections.Generic;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using RBC.Core.Models;
+using RBC.Revit.Models;
+
+namespace RBC.Revit.Handlers
+{
+    public class FixBeamSizeHandler : IExternalEventHandler
+    {
+        private List<BeamAuditData> _errorsToFix;
+        private const double FEET_TO_MM = 304.8;
+
+        // Hàm nhận dữ liệu từ ViewModel
+        public void SetData(List<BeamAuditData> errors)
+        {
+            _errorsToFix = errors;
+        }
+
+        public void Execute(UIApplication app)
+        {
+            if (_errorsToFix == null || _errorsToFix.Count == 0) return;
+
+            Document doc = app.ActiveUIDocument.Document;
+            int count = 0;
+
+            using (Transaction t = new Transaction(doc, "RBC Fix Beam Size"))
+            {
+                t.Start();
+                foreach (var item in _errorsToFix)
+                {
+                    if (item.MatchedCadText == null) continue;
+
+                    FamilyInstance beam = item.BeamData.Beam;
+                    // Logic đơn giản: Set tham số b/h (Có thể nâng cấp Swap Type sau)
+                    Parameter b = beam.LookupParameter("b") ?? beam.Symbol.LookupParameter("b");
+                    Parameter h = beam.LookupParameter("h") ?? beam.Symbol.LookupParameter("h");
+
+                    if (b != null && !b.IsReadOnly && h != null && !h.IsReadOnly)
+                    {
+                        b.Set(item.MatchedCadText.WidthMM / FEET_TO_MM);
+                        h.Set(item.MatchedCadText.HeightMM / FEET_TO_MM);
+                        count++;
+                    }
+                }
+                t.Commit();
+            }
+            TaskDialog.Show("RBC Fix", $"Đã sửa xong {count} dầm.");
+        }
+
+        public string GetName() => "FixBeamSizeHandler";
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Handlers\FixHandler.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Windows;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using RBC.Core.Features.Auditor.Models;
+using RBC.UI.ViewModels;
+
+namespace RBC.Revit.Handlers
+{
+    public class FixHandler : IExternalEventHandler
+    {
+        private AuditorViewModel _viewModel;
+        private List<BeamAuditResult> _errorsToFix;
+        private const double FEET_TO_MM = 304.8;
+
+        public void Setup(AuditorViewModel vm, List<BeamAuditResult> errors)
+        {
+            _viewModel = vm;
+            _errorsToFix = errors;
+        }
+
+        public void Execute(UIApplication app)
+        {
+            Document doc = app.ActiveUIDocument.Document;
+            int successCount = 0;
+            int failCount = 0;
+            List<string> logs = new List<string>();
+
+            using (Transaction tx = new Transaction(doc, "RBC Auto-Fix"))
+            {
+                tx.Start();
+
+                foreach (var item in _errorsToFix)
+                {
+                    // Chỉ sửa dầm bị báo Đỏ (Sai kích thước)
+                    if (item.Status != "Red") continue;
+
+                    if (!ElementId.TryParse(item.ElementId, out ElementId eid)) continue;
+                    FamilyInstance beam = doc.GetElement(eid) as FamilyInstance;
+                    if (beam == null) continue;
+
+                    // 1. Lấy kích thước mục tiêu từ Text CAD
+                    List<int> targetDims = ExtractNumbers(item.CadInfo);
+                    if (targetDims.Count < 2) continue; // Không đọc được số từ CAD
+
+                    bool isFixed = false;
+
+                    // 2. Phân loại xử lý
+                    if (targetDims.Count == 2)
+                    {
+                        // --- DẦM ĐƠN (200x300) ---
+                        isFixed = FixSimpleBeam(doc, beam, targetDims[0], targetDims[1]);
+                    }
+                    else
+                    {
+                        // --- DẦM PHỨC (200x300/500...) ---
+                        isFixed = FixComplexBeam(doc, beam, targetDims);
+                    }
+
+                    if (isFixed)
+                    {
+                        item.Status = "Blue"; // Cập nhật màu trên bảng
+                        item.RevitInfo = item.CadInfo + " (Đã sửa)";
+                        successCount++;
+                    }
+                    else
+                    {
+                        failCount++;
+                        logs.Add($"Dầm {item.ElementId}: Không tìm thấy/tạo được Type phù hợp.");
+                    }
+                }
+
+                tx.Commit();
+            }
+
+            // Refresh lại màn hình để thấy dầm thay đổi kích thước
+            app.ActiveUIDocument.RefreshActiveView();
+
+            // Thông báo kết quả
+            string msg = $"Đã sửa xong!\n✔ Thành công: {successCount}\n✖ Thất bại/Bỏ qua: {failCount}";
+            if (failCount > 0) msg += "\n(Các dầm phức tạp chưa có Type sẵn cần bạn tạo Type thủ công).";
+
+            MessageBox.Show(msg, "Kết quả Fix");
+        }
+
+        // --- LOGIC 1: SỬA DẦM ĐƠN GIẢN ---
+        private bool FixSimpleBeam(Document doc, FamilyInstance beam, int b_mm, int h_mm)
+        {
+            Family family = beam.Symbol.Family;
+
+            // A. Tìm Type có sẵn
+            foreach (ElementId id in family.GetFamilySymbolIds())
+            {
+                FamilySymbol type = doc.GetElement(id) as FamilySymbol;
+                if (IsSizeMatch(type, b_mm, h_mm))
+                {
+                    if (!type.IsActive) type.Activate();
+                    beam.Symbol = type;
+                    return true;
+                }
+            }
+
+            // B. Nếu không có -> Duplicate Type mới
+            try
+            {
+                string newName = $"{b_mm}x{h_mm}"; // Tên chuẩn
+                // Kiểm tra trùng tên
+                FamilySymbol newType = null;
+                try
+                {
+                    newType = beam.Symbol.Duplicate(newName) as FamilySymbol;
+                }
+                catch
+                {
+                    // Nếu tên tồn tại mà thông số sai, ta thêm hậu tố
+                    newName += "_RBC";
+                    newType = beam.Symbol.Duplicate(newName) as FamilySymbol;
+                }
+
+                if (newType != null)
+                {
+                    // Set tham số b, h
+                    bool setB = SetParam(newType, "b", b_mm) || SetParam(newType, "Width", b_mm) || SetParam(newType, "Rộng", b_mm);
+                    bool setH = SetParam(newType, "h", h_mm) || SetParam(newType, "Height", h_mm) || SetParam(newType, "Cao", h_mm);
+
+                    if (setB && setH)
+                    {
+                        beam.Symbol = newType;
+                        return true;
+                    }
+                    else
+                    {
+                        // Nếu family không có tham số b/h chuẩn -> Xóa type rác
+                        doc.Delete(newType.Id);
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        // --- LOGIC 2: SỬA DẦM PHỨC TẠP ---
+        private bool FixComplexBeam(Document doc, FamilyInstance beam, List<int> targetNums)
+        {
+            // Chỉ tìm Type có sẵn (Swap), không dám Duplicate vì không biết map tham số nào
+            Family family = beam.Symbol.Family;
+
+            foreach (ElementId id in family.GetFamilySymbolIds())
+            {
+                FamilySymbol type = doc.GetElement(id) as FamilySymbol;
+                // Kiểm tra nếu tên Type chứa đúng dãy số này
+                List<int> typeNums = ExtractNumbers(type.Name);
+
+                if (ListsAreEqual(targetNums, typeNums))
+                {
+                    if (!type.IsActive) type.Activate();
+                    beam.Symbol = type;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // --- HELPERS ---
+        private bool IsSizeMatch(FamilySymbol type, int b_target, int h_target)
+        {
+            double b = (GetParamValue(type, "b") ?? GetParamValue(type, "Width") ?? 0) * FEET_TO_MM;
+            double h = (GetParamValue(type, "h") ?? GetParamValue(type, "Height") ?? 0) * FEET_TO_MM;
+            return Math.Abs(b - b_target) < 1 && Math.Abs(h - h_target) < 1;
+        }
+
+        private double? GetParamValue(Element e, string name)
+        {
+            Parameter p = e.LookupParameter(name);
+            return (p != null && p.StorageType == StorageType.Double) ? p.AsDouble() : (double?)null;
+        }
+
+        private bool SetParam(Element e, string name, double mmVal)
+        {
+            Parameter p = e.LookupParameter(name);
+            if (p != null && !p.IsReadOnly)
+            {
+                p.Set(mmVal / FEET_TO_MM);
+                return true;
+            }
+            return false;
+        }
+
+        private List<int> ExtractNumbers(string s)
+        {
+            var list = new List<int>();
+            foreach (Match m in Regex.Matches(s, @"\d+"))
+                if (int.TryParse(m.Value, out int v)) list.Add(v);
+            return list;
+        }
+
+        private bool ListsAreEqual(List<int> l1, List<int> l2)
+        {
+            if (l1.Count != l2.Count) return false;
+            for (int i = 0; i < l1.Count; i++) if (l1[i] != l2[i]) return false;
+            return true;
+        }
+
+        public string GetName() => "RBC Fix Handler";
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Handlers\ZoomHandler.cs
+--------------------------------------------------
+
+using Autodesk.Revit.UI;
+using Autodesk.Revit.DB;
+using System.Collections.Generic;
+
+namespace RBC.Revit.Handlers
+{
+    public class ZoomHandler : IExternalEventHandler
+    {
+        private ElementId _targetId;
+
+        // Hàm nhận ID từ ViewModel
+        public void SetTarget(string elementIdStr)
+        {
+            if (ElementId.TryParse(elementIdStr, out ElementId eid))
+            {
+                _targetId = eid;
+            }
+            else
+            {
+                _targetId = ElementId.InvalidElementId;
+            }
+        }
+
+        public void Execute(UIApplication app)
+        {
+            if (_targetId == null || _targetId == ElementId.InvalidElementId) return;
+
+            UIDocument uidoc = app.ActiveUIDocument;
+
+            try
+            {
+                // 1. Chọn đối tượng
+                uidoc.Selection.SetElementIds(new List<ElementId> { _targetId });
+
+                // 2. Zoom tới đối tượng (ShowElements tự động zoom và pan tới view tốt nhất)
+                uidoc.ShowElements(_targetId);
+            }
+            catch { }
+        }
+
+        public string GetName() => "RBC Zoom Handler";
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Models\RevitEntities.cs
+--------------------------------------------------
+
+using System;
+using Autodesk.Revit.DB;
+using RBC.Core.Models;
+using RBC.Core.Features.Auditor.Models; // Thêm dòng này để hiểu BeamAuditResult
+
+namespace RBC.Revit.Models
+{
+    // Class bọc Dầm Revit để xử lý hình học 2D
+    public class BeamV30Data
+    {
+        public FamilyInstance Beam { get; }
+        public ElementId TypeId { get; }
+        public BeamVectorOrientation Orientation { get; }
+        public Curve FlatCenterLine { get; }
+        public XYZ FlatVector { get; }
+        public double BValue { get; }
+
+        public BeamV30Data(FamilyInstance beam)
+        {
+            this.Beam = beam;
+            this.TypeId = beam.GetTypeId();
+            // Lấy tham số b hoặc Width
+            this.BValue = GetParamValue(beam, "b") ?? GetParamValue(beam, "Width") ?? 0;
+
+            LocationCurve loc = beam.Location as LocationCurve;
+            if (loc != null && loc.Curve != null)
+            {
+                XYZ p1 = Flatten(loc.Curve.GetEndPoint(0));
+                XYZ p2 = Flatten(loc.Curve.GetEndPoint(1));
+                this.FlatCenterLine = Line.CreateBound(p1, p2);
+                this.FlatVector = (p2 - p1).Normalize();
+                this.Orientation = GetOrientation(this.FlatVector);
+            }
+            else
+            {
+                this.Orientation = BeamVectorOrientation.Unknown;
+            }
+        }
+
+        private double? GetParamValue(Element e, string name)
+        {
+            Parameter p = e.LookupParameter(name);
+            if (p == null && e is FamilyInstance fi) p = fi.Symbol.LookupParameter(name);
+            return (p != null && p.StorageType == StorageType.Double) ? p.AsDouble() : (double?)null;
+        }
+
+        private XYZ Flatten(XYZ p) => new XYZ(p.X, p.Y, 0);
+        private BeamVectorOrientation GetOrientation(XYZ v)
+        {
+            if (Math.Abs(v.DotProduct(XYZ.BasisX)) > 0.99) return BeamVectorOrientation.Horizontal;
+            if (Math.Abs(v.DotProduct(XYZ.BasisY)) > 0.99) return BeamVectorOrientation.Vertical;
+            return BeamVectorOrientation.Angled;
+        }
+    }
+
+    // Class bọc Text CAD
+    public class CadTextItem
+    {
+        public TextElement TextEl { get; set; }
+        public string BeamSizeText { get; set; }
+        public double WidthMM { get; set; }
+        public double HeightMM { get; set; }
+        public XYZ FlatCenter { get; set; }
+        public XYZ FlatVector { get; set; }
+        public bool IsSimpleSize { get; set; } = false;
+    }
+
+    // Class tổng hợp để xử lý logic
+    public class BeamAuditData
+    {
+        public BeamV30Data BeamData { get; }
+        public CadTextItem MatchedCadText { get; set; }
+        public BeamAuditStatus Status { get; set; }
+
+        // [FIX]: Sửa AuditResultItem thành BeamAuditResult
+        public BeamAuditResult ErrorResult { get; set; }
+
+        public BeamAuditData(BeamV30Data beam)
+        {
+            BeamData = beam;
+            Status = BeamAuditStatus.Pending;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\AuditorService.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using RBC.Core.Interfaces;
+using RBC.Core.Features.Auditor.Models;
+
+namespace RBC.Revit.Services
+{
+    public class AuditorService : IAuditorService
+    {
+        private readonly Document _doc;
+        private readonly UIDocument _uidoc;
+
+        // --- CẤU HÌNH KỸ THUẬT (MM) ---
+        private const double FEET_TO_MM = 304.8;
+
+        // Dung sai Vector (0.98 ~ 11 độ, 0.70 ~ 45 độ)
+        private const double PARALLEL_CAD_LINE_TOLERANCE = 0.98;
+        private const double PARALLEL_TEXT_TOLERANCE = 0.70;
+
+        // Vùng tìm kiếm Text
+        private const double SEARCH_OFFSET_EDGE_MM = 1200.0; // Từ mép dầm ra
+        private const double SEARCH_EXTEND_END_MM = 500.0;   // Dọc trục
+
+        // Cấu hình Nhóm dầm
+        private const double GROUP_GAP_TOLERANCE_MM = 500.0;
+        private const double GROUP_ALIGN_TOLERANCE_MM = 50.0;
+
+        public AuditorService(UIDocument uidoc)
+        {
+            _uidoc = uidoc;
+            _doc = uidoc.Document;
+        }
+
+        // --- 1. BỘ LỌC ĐẦU VÀO THÔNG MINH (QUÉT THỰC TẾ & LỌC RÁC) ---
+        public List<string> GetExplodedLineStyles()
+        {
+            var styles = new HashSet<string>();
+            try
+            {
+                // Chỉ lấy các Line đang HIỆN HỮU trong View hiện tại (DetailLine hoặc ModelLine)
+                var curveElements = new FilteredElementCollector(_doc, _uidoc.ActiveView.Id)
+                    .OfClass(typeof(CurveElement))
+                    .WhereElementIsNotElementType();
+
+                foreach (CurveElement c in curveElements)
+                {
+                    GraphicsStyle gs = c.LineStyle as GraphicsStyle;
+                    if (gs != null)
+                    {
+                        string name = gs.Name;
+                        // LỌC RÁC: Bỏ qua các nét hệ thống bắt đầu bằng "<" (vd: <Thin Lines>, <Centerline>)
+                        if (!name.StartsWith("<"))
+                        {
+                            styles.Add(name);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return styles.OrderBy(x => x).ToList();
+        }
+
+        public List<string> GetVisibleTextTypes()
+        {
+            var types = new HashSet<string>();
+            try
+            {
+                // Chỉ lấy các Text đang HIỆN HỮU trong View
+                var textNotes = new FilteredElementCollector(_doc, _uidoc.ActiveView.Id)
+                    .OfClass(typeof(TextNote))
+                    .WhereElementIsNotElementType()
+                    .Cast<TextNote>();
+
+                foreach (var tn in textNotes)
+                {
+                    TextNoteType tnt = _doc.GetElement(tn.GetTypeId()) as TextNoteType;
+                    if (tnt != null)
+                    {
+                        types.Add(tnt.Name);
+                    }
+                }
+            }
+            catch { }
+            return types.OrderBy(x => x).ToList();
+        }
+
+        // --- 2. LOGIC CHÍNH: RUN AUDIT (3 BƯỚC) ---
+        public List<BeamAuditResult> RunAudit(List<string> selectedLines, List<string> selectedTexts, double toleranceFeet)
+        {
+            var reportList = new List<BeamAuditResult>();
+            View activeView = _uidoc.ActiveView;
+
+            // A. LẤY DỮ LIỆU
+            var rawBeams = new FilteredElementCollector(_doc, activeView.Id)
+                .OfCategory(BuiltInCategory.OST_StructuralFraming)
+                .WhereElementIsNotElementType()
+                .Cast<FamilyInstance>()
+                .Select(b => new BeamDataInternal(b))
+                .Where(b => b.IsValid)
+                .ToList();
+
+            if (rawBeams.Count == 0) return reportList;
+
+            var cadTexts = ScanCadTexts(activeView, selectedTexts);
+            var cadLines = ScanCadLines(activeView, selectedLines);
+
+            // B. BƯỚC 1: GOM NHÓM DẦM (GROUPING)
+            List<List<BeamDataInternal>> beamGroups = GroupBeams(rawBeams);
+
+            // C. BƯỚC 2 & 3: XỬ LÝ TỪNG NHÓM
+            foreach (var group in beamGroups)
+            {
+                // Dầm đại diện để lấy thông tin Type/Tên
+                var representative = group.First();
+                List<int> revitNums = ExtractNumbers(representative.Beam.Name);
+                string revitSizeDisplay = revitNums.Count >= 2 ? $"{revitNums[0]}x{revitNums[1]}" : representative.Beam.Name;
+
+                // --- LOGIC TÌM TEXT THÔNG MINH (SMART TEXT ASSIGNMENT) ---
+                // Lấy tất cả Text nằm trong vùng của nhóm
+                List<CadTextData> groupPotentialTexts = GetTextsInGroupZone(group, cadTexts, revitNums.FirstOrDefault());
+
+                // --- LOGIC CHECK VỊ TRÍ (FILTER 2 - DOUBLE EDGE) ---
+                // Kiểm tra Line CAD cho cả nhóm (0: Không Line, 1: Lệch, 2: Khớp)
+                int positionStatus = CheckGroupPositionStatus(group, cadLines, toleranceFeet);
+                bool hasLines = (positionStatus > 0);
+                bool isPosMatch = (positionStatus == 2);
+
+                // --- KẾT LUẬN CHO TỪNG DẦM CON ---
+                foreach (var beam in group)
+                {
+                    // Tìm Text gần nhất cho RIÊNG dầm này (Xử lý trường hợp nhóm có nhiều text khác nhau)
+                    CadTextData bestText = FindNearestText(beam, groupPotentialTexts);
+
+                    bool hasText = (bestText != null);
+                    bool isSizeMatch = false;
+                    string cadInfoDisplay = "No Text";
+
+                    if (hasText)
+                    {
+                        cadInfoDisplay = bestText.RawValue;
+                        // So sánh kích thước (Full dãy số)
+                        isSizeMatch = CompareBeamSize(revitNums, bestText.RawValue);
+                    }
+
+                    // --- TỔNG HỢP TRẠNG THÁI (MA TRẬN QUYẾT ĐỊNH) ---
+                    string finalStatus = "Error";
+                    string note = "";
+
+                    if (hasText)
+                    {
+                        if (isSizeMatch)
+                        {
+                            // Size OK -> Check Pos
+                            if (isPosMatch) finalStatus = "Blue";       // Case A: Size OK + Pos OK
+                            else if (hasLines) finalStatus = "Yellow";  // Size OK + Pos Fail -> Sai vị trí
+                            else finalStatus = "Cyan";                  // Size OK + No Lines -> Thiếu nét CAD
+                        }
+                        else
+                        {
+                            finalStatus = "Red"; // Case B: Sai kích thước (Ưu tiên báo lỗi này)
+                        }
+                    }
+                    else // Không có Text
+                    {
+                        if (isPosMatch)
+                        {
+                            finalStatus = "Cyan"; // Case C: Vị trí OK nhưng thiếu Text
+                            note = "(Thiếu Text Note)";
+                        }
+                        else if (hasLines)
+                        {
+                            finalStatus = "Yellow"; // Case D: Có Line nhưng lệch + Thiếu Text -> Báo Sai Vị Trí
+                            note = "(Lệch & Thiếu Text)";
+                        }
+                        else
+                        {
+                            finalStatus = "Cyan"; // Case E: Không Text + Không Line -> Dư Dầm
+                            note = "(Dư dầm / Rác)";
+                            cadInfoDisplay = "No Geometry";
+                        }
+                    }
+
+                    reportList.Add(new BeamAuditResult
+                    {
+                        ElementId = beam.Beam.Id.ToString(),
+                        Status = finalStatus,
+                        CadInfo = cadInfoDisplay + " " + note,
+                        RevitInfo = revitSizeDisplay
+                    });
+                }
+            }
+
+            return reportList;
+        }
+
+        // --- 3. TÔ MÀU TOÀN DIỆN (PROJECTION + CUT) ---
+        public void ColorizeElements(List<BeamAuditResult> results)
+        {
+            if (results == null || results.Count == 0) return;
+
+            // Bảng màu
+            Color cRed = new Color(255, 0, 0);
+            Color cBlue = new Color(0, 0, 255);
+            Color cCyan = new Color(0, 255, 255);
+            Color cYellow = new Color(255, 255, 0);
+            Color cGray = new Color(128, 128, 128);
+
+            // Tìm mẫu tô Solid
+            FillPatternElement solidFill = new FilteredElementCollector(_doc)
+                .OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>()
+                .FirstOrDefault(p => p.GetFillPattern().IsSolidFill);
+
+            using (Transaction t = new Transaction(_doc, "RBC Colorize"))
+            {
+                t.Start();
+                View view = _uidoc.ActiveView;
+                foreach (var item in results)
+                {
+                    if (!ElementId.TryParse(item.ElementId, out ElementId eid)) continue;
+
+                    OverrideGraphicSettings ogs = new OverrideGraphicSettings();
+                    Color applyColor = cGray;
+
+                    switch (item.Status)
+                    {
+                        case "Red": applyColor = cRed; break;
+                        case "Blue": applyColor = cBlue; break;
+                        case "Cyan": applyColor = cCyan; break;
+                        case "Yellow": applyColor = cYellow; break;
+                        default: applyColor = cGray; break;
+                    }
+
+                    view.SetElementOverrides(eid, new OverrideGraphicSettings()); // Reset
+
+                    // A. CẤU HÌNH NÉT THẤY (PROJECTION)
+                    ogs.SetProjectionLineColor(applyColor);
+                    ogs.SetProjectionLineWeight(6);
+                    if (solidFill != null)
+                    {
+                        ogs.SetSurfaceForegroundPatternId(solidFill.Id);
+                        ogs.SetSurfaceForegroundPatternColor(applyColor);
+                    }
+
+                    // B. CẤU HÌNH NÉT CẮT (CUT) - [MỚI]
+                    ogs.SetCutLineColor(applyColor);
+                    ogs.SetCutLineWeight(6);
+                    if (solidFill != null)
+                    {
+                        ogs.SetCutForegroundPatternId(solidFill.Id);
+                        ogs.SetCutForegroundPatternColor(applyColor);
+                    }
+
+                    try { view.SetElementOverrides(eid, ogs); } catch { }
+                }
+                t.Commit();
+            }
+            _uidoc.RefreshActiveView();
+        }
+
+        // =========================================================================
+        // LOGIC NHÓM DẦM (GROUPING)
+        // =========================================================================
+        private List<List<BeamDataInternal>> GroupBeams(List<BeamDataInternal> allBeams)
+        {
+            var groups = new List<List<BeamDataInternal>>();
+            var processedIds = new HashSet<ElementId>();
+            var byNameGroups = allBeams.GroupBy(b => b.Beam.Name);
+
+            foreach (var nameGroup in byNameGroups)
+            {
+                var candidates = nameGroup.ToList();
+                while (candidates.Count > 0)
+                {
+                    var seed = candidates[0];
+                    candidates.RemoveAt(0);
+                    if (processedIds.Contains(seed.Beam.Id)) continue;
+
+                    var currentGroup = new List<BeamDataInternal> { seed };
+                    processedIds.Add(seed.Beam.Id);
+
+                    bool found = true;
+                    while (found)
+                    {
+                        found = false;
+                        for (int i = candidates.Count - 1; i >= 0; i--)
+                        {
+                            var target = candidates[i];
+                            if (processedIds.Contains(target.Beam.Id)) continue;
+                            if (IsConnected(target, currentGroup))
+                            {
+                                currentGroup.Add(target);
+                                processedIds.Add(target.Beam.Id);
+                                candidates.RemoveAt(i);
+                                found = true;
+                            }
+                        }
+                    }
+                    groups.Add(currentGroup);
+                }
+            }
+            return groups;
+        }
+
+        private bool IsConnected(BeamDataInternal candidate, List<BeamDataInternal> group)
+        {
+            foreach (var member in group)
+            {
+                if (Math.Abs(candidate.Direction.DotProduct(member.Direction)) < 0.99) continue; // Song song
+                double distToLine = member.FlatLine.Distance(candidate.FlatLine.GetEndPoint(0));
+                if (distToLine > (GROUP_ALIGN_TOLERANCE_MM / FEET_TO_MM)) continue; // Thẳng hàng
+                double gap = GetGap(candidate.FlatLine, member.FlatLine);
+                if (gap < (GROUP_GAP_TOLERANCE_MM / FEET_TO_MM)) return true; // Nối tiếp
+            }
+            return false;
+        }
+
+        private double GetGap(Line l1, Line l2)
+        {
+            XYZ[] p1 = { l1.GetEndPoint(0), l1.GetEndPoint(1) };
+            XYZ[] p2 = { l2.GetEndPoint(0), l2.GetEndPoint(1) };
+            double min = double.MaxValue;
+            foreach (var a in p1) foreach (var b in p2) min = Math.Min(min, a.DistanceTo(b));
+            return min;
+        }
+
+        // =========================================================================
+        // LOGIC CHECK VỊ TRÍ (FILTER 2 - DOUBLE EDGE & 0.98 VECTOR)
+        // =========================================================================
+        private int CheckGroupPositionStatus(List<BeamDataInternal> group, List<CadLineItem> cadLines, double toleranceFeet)
+        {
+            foreach (var beam in group)
+            {
+                if (beam.BValue_mm <= 0) continue;
+
+                double halfWidth = (beam.BValue_mm / 2.0) / FEET_TO_MM;
+                int matchEdgesCount = 0;
+                int foundLinesInZone = 0;
+
+                foreach (var line in cadLines)
+                {
+                    // Vector Tolerance: 0.98 (~11 độ)
+                    if (Math.Abs(beam.Direction.DotProduct(line.Direction)) < PARALLEL_CAD_LINE_TOLERANCE) continue;
+
+                    XYZ midCad = line.FlatLine.Evaluate(0.5, true);
+                    XYZ vecToMid = midCad - beam.FlatLine.GetEndPoint(0);
+                    double projT = vecToMid.DotProduct(beam.Direction);
+                    if (projT < -0.1 || projT > beam.FlatLine.Length + 0.1) continue;
+
+                    double distToCenter = beam.FlatLine.Distance(midCad);
+
+                    if (distToCenter <= halfWidth + toleranceFeet)
+                    {
+                        foundLinesInZone++;
+                        if (distToCenter < toleranceFeet) { /* Trùng tim -> Fail */ }
+                        else if (Math.Abs(distToCenter - halfWidth) < toleranceFeet)
+                        {
+                            matchEdgesCount++;
+                        }
+                    }
+                }
+
+                if (matchEdgesCount >= 2) { /* OK */ }
+                else if (foundLinesInZone > 0) return 1; // Yellow
+                else return 0; // Cyan
+            }
+            return 2; // Blue
+        }
+
+        // --- HELPERS (TEXT & PARAMS) ---
+        private List<CadTextData> GetTextsInGroupZone(List<BeamDataInternal> group, List<CadTextData> allTexts, int b_Revit_mm)
+        {
+            var potentialTexts = new List<CadTextData>();
+            double halfWidthFeet = (b_Revit_mm / 2.0) / FEET_TO_MM;
+            double limitLatFeet = (SEARCH_OFFSET_EDGE_MM / FEET_TO_MM) + halfWidthFeet;
+            double limitLongFeet = SEARCH_EXTEND_END_MM / FEET_TO_MM;
+
+            foreach (var txt in allTexts)
+            {
+                foreach (var beam in group)
+                {
+                    if (Math.Abs(beam.Direction.DotProduct(txt.Orientation)) < PARALLEL_TEXT_TOLERANCE) continue;
+                    XYZ vecStartToText = txt.Location - beam.FlatLine.GetEndPoint(0);
+                    double t = vecStartToText.DotProduct(beam.Direction);
+                    if (t < -limitLongFeet || t > beam.FlatLine.Length + limitLongFeet) continue;
+                    double latDist = Math.Abs(vecStartToText.X * beam.Direction.Y - vecStartToText.Y * beam.Direction.X);
+                    if (latDist <= limitLatFeet)
+                    {
+                        potentialTexts.Add(txt);
+                        break;
+                    }
+                }
+            }
+            return potentialTexts;
+        }
+
+        private CadTextData FindNearestText(BeamDataInternal beam, List<CadTextData> candidates)
+        {
+            if (candidates == null || candidates.Count == 0) return null;
+            CadTextData best = null;
+            double minD = double.MaxValue;
+            XYZ beamCenter = (beam.FlatLine.GetEndPoint(0) + beam.FlatLine.GetEndPoint(1)) / 2.0;
+            foreach (var txt in candidates)
+            {
+                double d = beamCenter.DistanceTo(txt.Location);
+                if (d < minD) { minD = d; best = txt; }
+            }
+            return best;
+        }
+
+        private List<int> ExtractNumbers(string s)
+        {
+            var list = new List<int>();
+            if (string.IsNullOrEmpty(s)) return list;
+            foreach (Match m in Regex.Matches(s, @"\d+"))
+                if (int.TryParse(m.Value, out int v)) list.Add(v);
+            return list;
+        }
+
+        private bool CompareBeamSize(List<int> revit, string cadText)
+        {
+            var cadNums = ExtractNumbers(cadText);
+            if (revit.Count == 0 || cadNums.Count == 0) return false;
+            if (revit.Count != cadNums.Count) return false;
+            for (int i = 0; i < revit.Count; i++) if (revit[i] != cadNums[i]) return false;
+            return true;
+        }
+
+        // --- SCANNING HELPERS ---
+        private List<CadTextData> ScanCadTexts(View v, List<string> layers)
+        {
+            var res = new List<CadTextData>();
+            var s = new HashSet<string>(layers);
+            foreach (TextNote t in new FilteredElementCollector(_doc, v.Id).OfClass(typeof(TextNote)).Cast<TextNote>())
+            {
+                if (!s.Contains(t.TextNoteType.Name)) continue;
+                res.Add(new CadTextData { RawValue = t.Text, Location = new XYZ(t.Coord.X, t.Coord.Y, 0), Orientation = new XYZ(t.BaseDirection.X, t.BaseDirection.Y, 0).Normalize() });
+            }
+            return res;
+        }
+
+        private List<CadLineItem> ScanCadLines(View v, List<string> layers)
+        {
+            var res = new List<CadLineItem>();
+            var s = new HashSet<string>(layers);
+            foreach (CurveElement c in new FilteredElementCollector(_doc, v.Id).OfClass(typeof(CurveElement)).Cast<CurveElement>())
+            {
+                GraphicsStyle g = c.LineStyle as GraphicsStyle;
+                if (g != null && s.Contains(g.Name))
+                {
+                    if (c.GeometryCurve is Line l)
+                    {
+                        XYZ p1 = new XYZ(l.GetEndPoint(0).X, l.GetEndPoint(0).Y, 0);
+                        XYZ p2 = new XYZ(l.GetEndPoint(1).X, l.GetEndPoint(1).Y, 0);
+                        if (p1.IsAlmostEqualTo(p2)) continue;
+                        res.Add(new CadLineItem { FlatLine = Line.CreateBound(p1, p2), Direction = (p2 - p1).Normalize() });
+                    }
+                }
+            }
+            return res;
+        }
+
+        private class BeamDataInternal
+        {
+            public FamilyInstance Beam { get; }
+            public Line FlatLine { get; }
+            public XYZ Direction { get; }
+            public double BValue_mm { get; }
+            public bool IsValid => FlatLine != null;
+            public BeamDataInternal(FamilyInstance b)
+            {
+                Beam = b;
+                BValue_mm = (GetParam(b, "b") ?? GetParam(b, "Width") ?? GetParam(b, "Rộng") ?? 0) * 304.8;
+                var c = (b.Location as LocationCurve)?.Curve;
+                if (c is Line l)
+                {
+                    XYZ p1 = new XYZ(l.GetEndPoint(0).X, l.GetEndPoint(0).Y, 0);
+                    XYZ p2 = new XYZ(l.GetEndPoint(1).X, l.GetEndPoint(1).Y, 0);
+                    if (!p1.IsAlmostEqualTo(p2)) { FlatLine = Line.CreateBound(p1, p2); Direction = (p2 - p1).Normalize(); }
+                }
+            }
+            private double? GetParam(Element e, string n) { Parameter p = e.LookupParameter(n) ?? (e as FamilyInstance)?.Symbol.LookupParameter(n); return (p != null && p.HasValue) ? p.AsDouble() : (double?)null; }
+        }
+        private class CadTextData { public string RawValue; public XYZ Location; public XYZ Orientation; }
+        private class CadLineItem { public Line FlatLine; public XYZ Direction; }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\GeometryAnalyzer.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+
+namespace RBC.Revit.Services
+{
+    public class GeometryAnalyzer
+    {
+        // Cache Solid để tối ưu hiệu suất
+        private Dictionary<string, List<Solid>> _solidCache = new Dictionary<string, List<Solid>>();
+
+        public double? AnalyzeContactArea(Document hostDoc, Wall wall, List<Reference> candidates, double maxDist)
+        {
+            if (candidates == null || candidates.Count == 0) return null;
+
+            // 1. Tạo Khối Thăm Dò (Probe Solid)
+            // Tối ưu: Đùn sâu (MaxDist + 200mm) để chắc chắn cắt qua dầm thấp
+            double probeDepth = maxDist + 0.65;
+
+            // FIX LỖI 12773408: Mở rộng Probe ra mỗi bên 20mm (0.065 ft) để bắt dính mép
+            double expansion = 0.065;
+            Solid probeSolid = CreateExpandedProbe(wall, probeDepth, expansion);
+
+            if (probeSolid == null || probeSolid.Volume <= 0.0001) return null;
+
+            double maxContactVolume = -1;
+            double bestElevation = -10000;
+            bool foundWinner = false;
+
+            // 2. Duyệt ứng viên
+            foreach (Reference r in candidates)
+            {
+                string cacheKey = $"{r.ElementId}_{r.LinkedElementId}";
+                List<Solid> targetSolids;
+
+                if (_solidCache.ContainsKey(cacheKey))
+                {
+                    targetSolids = _solidCache[cacheKey];
+                }
+                else
+                {
+                    targetSolids = ExtractSolidsFromLink(hostDoc, r);
+                    if (targetSolids.Count > 0) _solidCache.Add(cacheKey, targetSolids);
+                }
+
+                if (targetSolids == null || targetSolids.Count == 0) continue;
+
+                double totalIntersectVol = 0;
+                double currentTopZ = -10000;
+                bool intersects = false;
+
+                foreach (Solid s in targetSolids)
+                {
+                    if (!BoundingBoxOverlap(probeSolid, s)) continue;
+
+                    try
+                    {
+                        Solid intersect = BooleanOperationsUtils.ExecuteBooleanOperation(probeSolid, s, BooleanOperationsType.Intersect);
+                        if (intersect != null && intersect.Volume > 0.00001)
+                        {
+                            totalIntersectVol += intersect.Volume;
+                            double z = GetTopFaceZ(intersect);
+                            if (z > currentTopZ) currentTopZ = z;
+                            intersects = true;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (intersects && totalIntersectVol > maxContactVolume)
+                {
+                    maxContactVolume = totalIntersectVol;
+                    bestElevation = currentTopZ;
+                    foundWinner = true;
+                }
+            }
+
+            if (foundWinner) return bestElevation;
+            return null;
+        }
+
+        // --- HÀM TẠO PROBE MỚI (MỞ RỘNG BIÊN) ---
+        private Solid CreateExpandedProbe(Wall wall, double depth, double expansion)
+        {
+            LocationCurve loc = wall.Location as LocationCurve;
+            if (loc == null) return null;
+
+            Curve curve = loc.Curve;
+            double width = wall.Width;
+
+            // Tính toán 4 điểm góc mở rộng
+            XYZ start = curve.GetEndPoint(0);
+            XYZ end = curve.GetEndPoint(1);
+
+            XYZ dir = (end - start).Normalize();
+            XYZ right = dir.CrossProduct(XYZ.BasisZ).Normalize();
+
+            // Offset rộng hơn thực tế (Width/2 + Expansion)
+            double offsetDist = (width / 2.0) + expansion;
+
+            XYZ p1 = start + right * offsetDist - dir * expansion; // Mở rộng cả chiều dài
+            XYZ p2 = end + right * offsetDist + dir * expansion;
+            XYZ p3 = end - right * offsetDist + dir * expansion;
+            XYZ p4 = start - right * offsetDist - dir * expansion;
+
+            List<Curve> loopCurves = new List<Curve>
+            {
+                Line.CreateBound(p1, p2), Line.CreateBound(p2, p3),
+                Line.CreateBound(p3, p4), Line.CreateBound(p4, p1)
+            };
+
+            try
+            {
+                CurveLoop loop = CurveLoop.Create(loopCurves);
+                return GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { loop }, XYZ.BasisZ.Negate(), depth);
+            }
+            catch { return null; }
+        }
+
+        private List<Solid> ExtractSolidsFromLink(Document hostDoc, Reference r)
+        {
+            RevitLinkInstance linkInst = hostDoc.GetElement(r.ElementId) as RevitLinkInstance;
+            if (linkInst == null) return new List<Solid>();
+            Document linkDoc = linkInst.GetLinkDocument();
+            if (linkDoc == null) return new List<Solid>();
+            Element targetEl = linkDoc.GetElement(r.LinkedElementId);
+            if (targetEl == null) return new List<Solid>();
+            Transform linkTf = linkInst.GetTotalTransform();
+            return GetTransformedSolids(targetEl, linkTf);
+        }
+
+        private List<Solid> GetTransformedSolids(Element elem, Transform tf)
+        {
+            List<Solid> solids = new List<Solid>();
+            Options opt = new Options { DetailLevel = ViewDetailLevel.Fine };
+            GeometryElement geoElem = elem.get_Geometry(opt);
+            if (geoElem == null) return solids;
+
+            foreach (GeometryObject obj in geoElem)
+            {
+                if (obj is Solid s && s.Volume > 0)
+                {
+                    try { solids.Add(SolidUtils.CreateTransformed(s, tf)); } catch { }
+                }
+                else if (obj is GeometryInstance inst)
+                {
+                    foreach (GeometryObject obj2 in inst.GetSymbolGeometry())
+                    {
+                        if (obj2 is Solid s2 && s2.Volume > 0)
+                        {
+                            try { solids.Add(SolidUtils.CreateTransformed(s2, tf.Multiply(inst.Transform))); } catch { }
+                        }
+                    }
+                }
+            }
+            return solids;
+        }
+
+        private bool BoundingBoxOverlap(Solid s1, Solid s2)
+        {
+            BoundingBoxXYZ b1 = s1.GetBoundingBox();
+            BoundingBoxXYZ b2 = s2.GetBoundingBox();
+            bool xOverlap = b1.Min.X <= b2.Max.X && b1.Max.X >= b2.Min.X;
+            bool yOverlap = b1.Min.Y <= b2.Max.Y && b1.Max.Y >= b2.Min.Y;
+            bool zOverlap = b1.Min.Z <= b2.Max.Z && b1.Max.Z >= b2.Min.Z;
+            return xOverlap && yOverlap && zOverlap;
+        }
+
+        private double GetTopFaceZ(Solid solid)
+        {
+            double maxZ = -10000;
+            foreach (Face f in solid.Faces)
+            {
+                BoundingBoxUV bbox = f.GetBoundingBox();
+                XYZ center = f.Evaluate(bbox.Min + (bbox.Max - bbox.Min) / 2);
+                if (center.Z > maxZ) maxZ = center.Z;
+            }
+            return maxZ;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\RayTraceScout.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+
+namespace RBC.Revit.Services
+{
+    public class RayTraceScout
+    {
+        private const double EDGE_TOLERANCE_FEET = 0.00328;
+        private const double MAX_SEARCH_DISTANCE = 6.5;
+        private const double FLAT_TOLERANCE = 0.005;
+
+        public ScoutResult Scout(Document hostDoc, Wall wall, View3D analyticView)
+        {
+            var result = new ScoutResult { Decision = ScoutDecision.Error };
+            LocationCurve locCurve = wall.Location as LocationCurve;
+            if (locCurve == null) return new ScoutResult { Decision = ScoutDecision.Ignore, Message = "Không phải Wall thẳng." };
+
+            Curve curve = locCurve.Curve;
+            BoundingBoxXYZ box = wall.get_BoundingBox(null);
+            double currentBottomZ = (box != null) ? box.Min.Z : 0;
+            double startRayZ = currentBottomZ + 0.32;
+
+            List<XYZ> points = Generate9GridPoints(curve, wall.Width, startRayZ);
+            ReferenceIntersector intersector = new ReferenceIntersector(new ElementMulticategoryFilter(new List<BuiltInCategory> { BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_Floors }), FindReferenceTarget.Element, analyticView);
+            intersector.FindReferencesInRevitLinks = true;
+
+            List<double> hitElevations = new List<double>();
+            List<Reference> validCandidates = new List<Reference>();
+            double maxDistFound = 0;
+
+            // CHIẾN THUẬT A: RAY TRACE
+            foreach (XYZ pt in points)
+            {
+                IList<ReferenceWithContext> hits = intersector.Find(pt, XYZ.BasisZ.Negate());
+                var bestHit = hits.Where(x => x.Proximity <= MAX_SEARCH_DISTANCE && x.GetReference().LinkedElementId != ElementId.InvalidElementId).OrderBy(x => x.Proximity).FirstOrDefault();
+                if (bestHit != null)
+                {
+                    hitElevations.Add(pt.Z - bestHit.Proximity);
+                    validCandidates.Add(bestHit.GetReference());
+                    if (bestHit.Proximity > maxDistFound) maxDistFound = bestHit.Proximity;
+                }
+            }
+
+            // CHIẾN THUẬT B: BACKUP SCANNER
+            if (hitElevations.Count == 0)
+            {
+                RunBackupScan(hostDoc, wall, currentBottomZ, ref hitElevations, ref validCandidates);
+                if (hitElevations.Count > 0) maxDistFound = MAX_SEARCH_DISTANCE;
+            }
+
+            if (hitElevations.Count == 0) return new ScoutResult { Decision = ScoutDecision.Ignore, Message = "Không tìm thấy mục tiêu." };
+
+            var groups = hitElevations.GroupBy(z => Math.Round(z, 3)).Select(g => g.Key).OrderBy(x => x).ToList();
+            int distinctLevels = 1;
+            if (groups.Count > 0)
+            {
+                double currentLevel = groups[0];
+                for (int i = 1; i < groups.Count; i++) if (Math.Abs(groups[i] - currentLevel) > FLAT_TOLERANCE) { distinctLevels++; currentLevel = groups[i]; }
+            }
+
+            if (distinctLevels == 1) { result.Decision = ScoutDecision.FastPath; result.AverageElevation = hitElevations.Average(); }
+            else { result.Decision = ScoutDecision.SlowPath; result.Candidates = validCandidates.Distinct(new ReferenceEqualityComparer()).ToList(); result.MaxDistance = maxDistFound; }
+            return result;
+        }
+
+        private void RunBackupScan(Document doc, Wall wall, double wallBottomZ, ref List<double> hits, ref List<Reference> candidates)
+        {
+            BoundingBoxXYZ wBox = wall.get_BoundingBox(null);
+            if (wBox == null) return;
+            XYZ minPt = new XYZ(wBox.Min.X, wBox.Min.Y, wallBottomZ - MAX_SEARCH_DISTANCE);
+            XYZ maxPt = new XYZ(wBox.Max.X, wBox.Max.Y, wallBottomZ + 0.1);
+
+            var links = new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>();
+            foreach (var link in links)
+            {
+                Document linkDoc = link.GetLinkDocument();
+                if (linkDoc == null) continue;
+                Transform tf = link.GetTotalTransform();
+                var structures = new FilteredElementCollector(linkDoc).OfClass(typeof(FamilyInstance)).OfCategory(BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType();
+                foreach (Element beam in structures)
+                {
+                    BoundingBoxXYZ bBox = beam.get_BoundingBox(null);
+                    if (bBox == null) continue;
+                    XYZ beamMin = tf.OfPoint(bBox.Min);
+                    XYZ beamMax = tf.OfPoint(bBox.Max);
+                    bool overlapX = (minPt.X <= beamMax.X && maxPt.X >= beamMin.X);
+                    bool overlapY = (minPt.Y <= beamMax.Y && maxPt.Y >= beamMin.Y);
+                    if (overlapX && overlapY)
+                    {
+                        double beamTop = Math.Max(beamMin.Z, beamMax.Z);
+                        if (beamTop <= wallBottomZ + 0.5 && beamTop >= wallBottomZ - MAX_SEARCH_DISTANCE) hits.Add(beamTop);
+                    }
+                }
+            }
+        }
+
+        private List<XYZ> Generate9GridPoints(Curve curve, double width, double z)
+        {
+            List<XYZ> p = new List<XYZ>();
+            XYZ start = curve.GetEndPoint(0); XYZ end = curve.GetEndPoint(1); XYZ mid = curve.Evaluate(0.5, true);
+            List<XYZ> longitudinal = new List<XYZ> { start, mid, end };
+            XYZ dir = (end - start).Normalize(); XYZ right = dir.CrossProduct(XYZ.BasisZ).Normalize();
+            double offset = width / 2.0 - EDGE_TOLERANCE_FEET;
+            foreach (XYZ pt in longitudinal) { XYZ c = new XYZ(pt.X, pt.Y, z); p.Add(c); p.Add(c + right * offset); p.Add(c - right * offset); }
+            return p;
+        }
+
+        class ReferenceEqualityComparer : IEqualityComparer<Reference> { public bool Equals(Reference x, Reference y) => x?.LinkedElementId == y?.LinkedElementId && x?.ElementId == y?.ElementId; public int GetHashCode(Reference obj) => obj.LinkedElementId.GetHashCode(); }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\RayTraceService.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+
+namespace RBC.Revit.Services
+{
+    public class RayTraceService
+    {
+        private const double MAX_SEARCH_DISTANCE_FEET = 6.5; // Tìm sâu ~2m
+        private const double EDGE_TOLERANCE_FEET = 0.00328; // ~1mm
+
+        public double? FindBestTargetElevation(Document hostDoc, Wall wall, View3D view3D)
+        {
+            // 1. Phân tích hình học để tìm điểm bắn
+            LocationCurve locCurve = wall.Location as LocationCurve;
+            if (locCurve == null) return null;
+
+            Curve curve = locCurve.Curve;
+
+            // Lấy BoundingBox thực tế để xác định đáy tường đang ở đâu
+            BoundingBoxXYZ wallBox = wall.get_BoundingBox(null);
+            double startZ;
+
+            if (wallBox != null)
+            {
+                // Bắn từ đáy tường hiện tại + 100mm (để chắc chắn điểm bắn nằm trong thịt tường)
+                startZ = wallBox.Min.Z + 0.32;
+            }
+            else
+            {
+                // Fallback nếu lỗi geometry
+                if (hostDoc.GetElement(wall.LevelId) is Level l)
+                    startZ = l.Elevation + 0.5;
+                else
+                    return null;
+            }
+
+            // Tính toán 3 điểm bắn (Trái - Giữa - Phải)
+            XYZ midPoint = curve.Evaluate(0.5, true);
+            XYZ wallDirection = (curve.GetEndPoint(1) - curve.GetEndPoint(0)).Normalize();
+            XYZ rightVector = wallDirection.CrossProduct(XYZ.BasisZ).Normalize();
+            double wallWidth = wall.Width;
+
+            List<XYZ> rayPoints = new List<XYZ>
+            {
+                new XYZ(midPoint.X, midPoint.Y, startZ),
+                new XYZ(midPoint.X, midPoint.Y, startZ) + rightVector * (wallWidth / 2.0 - EDGE_TOLERANCE_FEET),
+                new XYZ(midPoint.X, midPoint.Y, startZ) - rightVector * (wallWidth / 2.0 - EDGE_TOLERANCE_FEET)
+            };
+
+            // 2. Cấu hình bộ lọc: Chỉ tìm Dầm & Sàn
+            // Dùng ElementMulticategoryFilter gọn hơn
+            List<BuiltInCategory> cats = new List<BuiltInCategory>
+            {
+                BuiltInCategory.OST_StructuralFraming,
+                BuiltInCategory.OST_Floors
+            };
+            ElementMulticategoryFilter targetFilter = new ElementMulticategoryFilter(cats);
+
+            ReferenceIntersector intersector = new ReferenceIntersector(targetFilter, FindReferenceTarget.All, view3D);
+            intersector.FindReferencesInRevitLinks = true;
+
+            List<double> hitElevations = new List<double>();
+
+            foreach (XYZ pt in rayPoints)
+            {
+                // THAY ĐỔI CỐT LÕI: Dùng Find (lấy tất cả) thay vì FindNearest
+                IList<ReferenceWithContext> hits = intersector.Find(pt, new XYZ(0, 0, -1));
+
+                // Lọc kết quả: Chỉ lấy đối tượng LINKED và Gần nhất
+                var validHit = hits
+                    .Where(x => x.Proximity <= MAX_SEARCH_DISTANCE_FEET) // Trong tầm với
+                    .Where(x =>
+                    {
+                        Reference r = x.GetReference();
+                        // QUAN TRỌNG: Chỉ chấp nhận va chạm từ Link (Bỏ qua tường Local)
+                        return r.LinkedElementId != ElementId.InvalidElementId;
+                    })
+                    .OrderBy(x => x.Proximity) // Lấy cái gần nhất
+                    .FirstOrDefault();
+
+                if (validHit != null)
+                {
+                    // Tính cao độ tuyệt đối: StartZ - Distance
+                    double hitZ = pt.Z - validHit.Proximity;
+                    hitElevations.Add(hitZ);
+                }
+            }
+
+            if (hitElevations.Count == 0) return null;
+
+            // 3. Logic Đa Số (Majority Rule)
+            var groupedHits = hitElevations
+                .GroupBy(z => Math.Round(z, 3))
+                .Select(g => new { Elevation = g.Key, Count = g.Count() })
+                .OrderBy(g => g.Elevation)
+                .ToList();
+
+            var lowest = groupedHits.First();
+
+            if (groupedHits.Count == 1) return lowest.Elevation;
+
+            // Ưu tiên cái thấp nhất nếu chiếm đa số (>= 2 tia)
+            if (lowest.Count >= 2) return lowest.Elevation;
+
+            // Nếu không, lấy cái cao hơn (an toàn)
+            return groupedHits[1].Elevation;
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\ReportService.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Diagnostics;
+using System.Linq; // Nhớ using Linq
+using RBC.Core.Models;
+
+namespace RBC.Revit.Services
+{
+    public class ReportService
+    {
+        public static void ExportToCsv(List<WallAttachReport> reports, string jobName)
+        {
+            if (reports == null || reports.Count == 0) return;
+
+            // --- LOGIC MỚI: CHỈ LẤY TƯỜNG LỖI HOẶC CẢNH BÁO ---
+            // Bỏ qua AttachStatus.Success
+            var failedReports = reports.Where(r => r.Status != AttachStatus.Success).ToList();
+
+            if (failedReports.Count == 0) return; // Nếu thành công hết thì không xuất file
+
+            string fileName = $"Report_{jobName}_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
+            string fullPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), fileName);
+
+            var sb = new StringBuilder();
+            sb.AppendLine("Wall ID,Family Type,Trạng Thái,Offset Cũ (mm),Offset Mới (mm),Chênh lệch (mm),Ghi Chú");
+
+            foreach (var r in failedReports)
+            {
+                sb.AppendLine($"{r.WallId},\"{r.WallType}\",{r.Status},{r.OldOffset * 304.8:F1},{r.NewOffset * 304.8:F1},{(r.NewOffset - r.OldOffset) * 304.8:F1},\"{r.Note}\"");
+            }
+
+            try
+            {
+                File.WriteAllText(fullPath, sb.ToString(), Encoding.UTF8);
+                Process.Start(fullPath);
+            }
+            catch { }
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\ScoutResult.cs
+--------------------------------------------------
+
+using System.Collections.Generic;
+using Autodesk.Revit.DB;
+
+namespace RBC.Revit.Services
+{
+    public enum ScoutDecision { FastPath, SlowPath, Ignore, Error }
+    public class ScoutResult
+    {
+        public ScoutDecision Decision { get; set; }
+        public double AverageElevation { get; set; }
+        public List<Reference> Candidates { get; set; } = new List<Reference>();
+        public double MaxDistance { get; set; }
+        public string Message { get; set; }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\Services\SelectionService.cs
+--------------------------------------------------
+
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Structure;
+using RBC.Core.ViewModels;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace RBC.Revit.Services
+{
+    public class SelectionService
+    {
+        public List<WallTypeItemViewModel> GetGroupedWalls(Document doc, ICollection<ElementId> selectedIds = null)
+        {
+            List<Wall> walls;
+            if (selectedIds != null && selectedIds.Count > 0)
+                walls = selectedIds.Select(id => doc.GetElement(id)).OfType<Wall>().ToList();
+            else
+            {
+                if (doc.ActiveView.ViewType != ViewType.FloorPlan && doc.ActiveView.ViewType != ViewType.CeilingPlan) return new List<WallTypeItemViewModel>();
+                walls = new FilteredElementCollector(doc, doc.ActiveView.Id).OfClass(typeof(Wall)).WhereElementIsNotElementType().Cast<Wall>().ToList();
+            }
+
+            return walls.GroupBy(w => w.GetTypeId()).Select(g =>
+            {
+                var type = doc.GetElement(g.Key) as WallType;
+                bool isStruct = g.Any(w => w.StructuralUsage != StructuralWallUsage.NonBearing);
+                return new WallTypeItemViewModel
+                {
+                    TypeName = type != null ? type.Name : "Unknown",
+                    Count = g.Count(),
+                    IsStructural = isStruct,
+                    IsSelected = false,
+#pragma warning disable CS0618 
+                    WallIds = g.Select(w => (long)w.Id.IntegerValue).ToList()
+#pragma warning restore CS0618
+                };
+            }).OrderBy(x => x.TypeName).ToList();
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\App.cs
+--------------------------------------------------
+
+using System;
+using System.Reflection;
+using Autodesk.Revit.UI;
+
+namespace RBC.Revit
+{
+    public class App : IExternalApplication
+    {
+        public Result OnStartup(UIControlledApplication a)
+        {
+            string tabName = "RBC TOOLKIT";
+            string assemblyPath = Assembly.GetExecutingAssembly().Location;
+            try { a.CreateRibbonTab(tabName); } catch { }
+
+            RibbonPanel panelWall = null;
+            try { panelWall = a.CreateRibbonPanel(tabName, "Architecture"); }
+            catch { foreach (RibbonPanel p in a.GetRibbonPanels(tabName)) if (p.Name == "Architecture") panelWall = p; }
+
+            if (panelWall != null)
+            {
+                PushButtonData btnData = new PushButtonData("cmdAttachBaseWall", "Attach\nBase Wall", assemblyPath, "RBC.Revit.Commands.AttachWallCommand");
+                btnData.ToolTip = "Attach chân tường xuống dầm/sàn Link (Hybrid V2).";
+                panelWall.AddItem(btnData);
+            }
+            return Result.Succeeded;
+        }
+        public Result OnShutdown(UIControlledApplication a) => Result.Succeeded;
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.Revit\RBC_Toolkit.addin
+--------------------------------------------------
+
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+	<AddIn Type="Application">
+		<Name>RBC Toolkit</Name>
+		<Assembly>RBC.Revit.dll</Assembly>
+		<FullClassName>RBC.Revit.App</FullClassName>
+		<ClientId>1B478592-2B2E-4976-BB18-24CF1F45A7A1</ClientId>
+		<VendorId>RBC</VendorId>
+		<VendorDescription>RBC Toolkit by Finn</VendorDescription>
+	</AddIn>
+</RevitAddIns>
+
+--------------------------------------------------
+FILE: \src\RBC.UI\ViewModels\AttachWallViewModel.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Linq;
+using System.Windows.Data;
+using System.Windows.Input;
+using RBC.Core.ViewModels;
+
+namespace RBC.UI.ViewModels
+{
+    public class AttachWallViewModel : ViewModelBase
+    {
+        private string _searchText;
+        private bool _isLoading;
+        private readonly Action<List<WallTypeItemViewModel>> _runAction;
+
+        // Action để đóng cửa sổ (View sẽ gán hàm Close vào đây)
+        public Action CloseAction { get; set; }
+
+        public ObservableCollection<WallTypeItemViewModel> WallGroups { get; set; }
+        public ICollectionView WallGroupsView { get; private set; }
+
+        public string SearchText
+        {
+            get => _searchText;
+            set
+            {
+                if (_searchText != value)
+                {
+                    _searchText = value;
+                    OnPropertyChanged();
+                    WallGroupsView.Refresh();
+                }
+            }
+        }
+
+        public bool IsLoading
+        {
+            get => _isLoading;
+            set
+            {
+                if (_isLoading != value)
+                {
+                    _isLoading = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        public ICommand RunCommand { get; }
+
+        public AttachWallViewModel(List<WallTypeItemViewModel> initialData, Action<List<WallTypeItemViewModel>> onRun)
+        {
+            _runAction = onRun;
+            WallGroups = new ObservableCollection<WallTypeItemViewModel>(initialData);
+            WallGroupsView = CollectionViewSource.GetDefaultView(WallGroups);
+            WallGroupsView.Filter = FilterWalls;
+            RunCommand = new LocalRelayCommand<object>(ExecuteRun, CanExecuteRun);
+        }
+
+        private void ExecuteRun(object obj)
+        {
+            var selectedItems = WallGroups.Where(x => x.IsSelected).ToList();
+
+            if (selectedItems.Any())
+            {
+                IsLoading = true;
+
+                // Chạy logic Revit
+                _runAction?.Invoke(selectedItems);
+
+                IsLoading = false;
+
+                // --- TỰ ĐỘNG ĐÓNG UI SAU KHI CHẠY XONG ---
+                CloseAction?.Invoke();
+            }
+        }
+
+        private bool CanExecuteRun(object obj) => !IsLoading;
+
+        private bool FilterWalls(object item)
+        {
+            if (string.IsNullOrEmpty(SearchText)) return true;
+            return item is WallTypeItemViewModel wall && wall.TypeName != null &&
+                   wall.TypeName.IndexOf(SearchText, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+    }
+
+    public class LocalRelayCommand<T> : ICommand
+    {
+        private readonly Action<T> _execute;
+        private readonly Predicate<T> _canExecute;
+        public LocalRelayCommand(Action<T> execute, Predicate<T> canExecute = null)
+        {
+            _execute = execute;
+            _canExecute = canExecute;
+        }
+        public bool CanExecute(object parameter) => _canExecute == null || _canExecute((T)parameter);
+        public void Execute(object parameter) => _execute((T)parameter);
+        public event EventHandler CanExecuteChanged
+        {
+            add { CommandManager.RequerySuggested += value; }
+            remove { CommandManager.RequerySuggested -= value; }
+        }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.UI\ViewModels\AuditorViewModel.cs
+--------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Windows.Input;
+using System.Windows;
+using System.IO;
+using System.Text;
+using RBC.Core.Interfaces;
+using RBC.Core.Features.Auditor.Models;
+using RBC.Core.Mvvm;
+
+namespace RBC.UI.ViewModels
+{
+    public class AuditorViewModel : BaseViewModel
+    {
+        private readonly IAuditorService _service;
+
+        // Delegate để gọi các hành động bên Revit
+        private readonly Action<string> _zoomAction;
+        private readonly Action _runAuditAction;
+        private readonly Action _runFixAction;
+
+        // --- PROPERTIES (Khai báo đầy đủ để tránh lỗi) ---
+        public ObservableCollection<LayerItem> BeamLayers { get; set; }
+        public ObservableCollection<LayerItem> TextLayers { get; set; }
+
+        // [QUAN TRỌNG] Biến này thiếu sẽ gây lỗi build
+        public ObservableCollection<BeamAuditResult> ErrorReport { get; set; }
+
+        public ObservableCollection<ToleranceSetting> ToleranceOptions { get; set; }
+
+        private ToleranceSetting _selectedTolerance;
+        public ToleranceSetting SelectedTolerance
+        {
+            get => _selectedTolerance;
+            set { _selectedTolerance = value; OnPropertyChanged(); }
+        }
+
+        private BeamAuditResult _selectedResult;
+        public BeamAuditResult SelectedResult
+        {
+            get => _selectedResult;
+            set
+            {
+                _selectedResult = value;
+                OnPropertyChanged();
+                // Kích hoạt Zoom khi chọn dòng
+                if (_selectedResult != null) _zoomAction?.Invoke(_selectedResult.ElementId);
+            }
+        }
+
+        public ICommand RunAuditCommand { get; }
+        public ICommand FixErrorsCommand { get; }
+
+        // --- CONSTRUCTOR ---
+        public AuditorViewModel(IAuditorService service, Action<string> zoomAction, Action runAuditAction, Action runFixAction)
+        {
+            _service = service;
+            _zoomAction = zoomAction;
+            _runAuditAction = runAuditAction;
+            _runFixAction = runFixAction;
+
+            // Khởi tạo các list
+            BeamLayers = new ObservableCollection<LayerItem>();
+            TextLayers = new ObservableCollection<LayerItem>();
+            ErrorReport = new ObservableCollection<BeamAuditResult>();
+
+            ToleranceOptions = new ObservableCollection<ToleranceSetting>
+            {
+                new ToleranceSetting { DisplayName = "5 mm (Default)", ValueInFeet = 5.0 / 304.8 },
+                new ToleranceSetting { DisplayName = "10 mm", ValueInFeet = 10.0 / 304.8 },
+                new ToleranceSetting { DisplayName = "Exact (0 mm)", ValueInFeet = 0 }
+            };
+            SelectedTolerance = ToleranceOptions[0];
+
+            LoadData();
+
+            // Gán Command
+            RunAuditCommand = new RelayCommand<object>(p => true, p => _runAuditAction?.Invoke());
+            FixErrorsCommand = new RelayCommand<object>(p => true, p => _runFixAction?.Invoke());
+        }
+
+        // --- HELPER METHODS ---
+        private void LoadData()
+        {
+            var lines = _service.GetExplodedLineStyles();
+            var texts = _service.GetVisibleTextTypes();
+
+            BeamLayers.Clear();
+            foreach (var n in lines) BeamLayers.Add(new LayerItem { Name = n, IsSelected = false });
+
+            TextLayers.Clear();
+            foreach (var n in texts) TextLayers.Add(new LayerItem { Name = n, IsSelected = false });
+        }
+
+        // Các hàm getter để Handler lấy dữ liệu
+        public List<string> GetSelectedLines() => BeamLayers.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        public List<string> GetSelectedTexts() => TextLayers.Where(x => x.IsSelected).Select(x => x.Name).ToList();
+        public double GetTolerance() => SelectedTolerance.ValueInFeet;
+
+        public void ExportReport(List<BeamAuditResult> results)
+        {
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), $"RBC_Report_{DateTime.Now:yyyyMMddHHmmss}.csv");
+                using (StreamWriter sw = new StreamWriter(path, false, Encoding.UTF8))
+                {
+                    sw.WriteLine("ID,Trang Thai,CAD,Revit");
+                    foreach (var r in results)
+                        sw.WriteLine($"{r.ElementId},{r.Status},\"{r.CadInfo}\",\"{r.RevitInfo}\"");
+                }
+                System.Diagnostics.Process.Start(path);
+            }
+            catch { }
+        }
+    }
+
+    public class ToleranceSetting
+    {
+        public string DisplayName { get; set; }
+        public double ValueInFeet { get; set; }
+    }
+}
+
+--------------------------------------------------
+FILE: \src\RBC.UI\Views\AuditorView.xaml.cs
+--------------------------------------------------
+
+using System.Windows;
+using RBC.UI.ViewModels;
+
+namespace RBC.UI.Views
+{
+    // Namespace RBC.UI.Views khớp với x:Class trong XAML
+    public partial class AuditorView : Window
+    {
+        // Constructor dùng cho Revit Command (Injection ViewModel)
+        public AuditorView(AuditorViewModel viewModel)
+        {
+            InitializeComponent();
+            DataContext = viewModel;
+        }
+
+        // Constructor mặc định (Bắt buộc cho WPF Designer)
+        public AuditorView()
+        {
+            InitializeComponent();
+        }
+    }
+}

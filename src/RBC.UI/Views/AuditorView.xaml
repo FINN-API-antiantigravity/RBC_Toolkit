@@ -5,78 +5,177 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:vm="clr-namespace:RBC.UI.ViewModels"
         mc:Ignorable="d"
-        Title="RBC Beam Auditor" Height="650" Width="850"
-        WindowStartupLocation="CenterScreen"
-        d:DataContext="{d:DesignInstance Type=vm:AuditorViewModel}">
+        Title="RBC Beam Auditor (Final Version)" Height="680" Width="1000"
+        WindowStartupLocation="CenterScreen">
 
-    <Grid Margin="15">
+    <Window.Resources>
+        <Style TargetType="GroupBox">
+            <Setter Property="Margin" Value="5"/>
+            <Setter Property="Padding" Value="5"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="BorderBrush" Value="#CCCCCC"/>
+        </Style>
+
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Height" Value="35"/>
+            <Setter Property="Background" Value="#F0F0F0"/>
+            <Setter Property="BorderBrush" Value="#DDDDDD"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="10">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="150"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="15"/>
-            <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
 
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
-            <TextBlock Text="1. Chọn Layer Dầm (Line Styles):" FontWeight="Bold" VerticalAlignment="Center"/>
-            <Button Command="{Binding PickLineLayerCommand}" Margin="5,0,0,0" Padding="5,2" Content="Pick Line"/>
-        </StackPanel>
-        <ListView Grid.Row="1" ItemsSource="{Binding BeamLayers}">
-            <ListView.ItemTemplate>
-                <DataTemplate>
-                    <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}"/>
-                </DataTemplate>
-            </ListView.ItemTemplate>
-        </ListView>
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
 
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,0,5">
-            <TextBlock Text="2. Chọn Layer Text (Text Types):" FontWeight="Bold" VerticalAlignment="Center"/>
-            <Button Command="{Binding PickTextLayerCommand}" Margin="5,0,0,0" Padding="5,2" Content="Pick Text"/>
-        </StackPanel>
-        <ListView Grid.Row="1" Grid.Column="2" ItemsSource="{Binding TextLayers}">
-            <ListView.ItemTemplate>
-                <DataTemplate>
-                    <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}"/>
-                </DataTemplate>
-            </ListView.ItemTemplate>
-        </ListView>
+            <GroupBox Header="1. Chọn Layer Dầm (Line Styles):" Grid.Column="0">
+                <ListBox ItemsSource="{Binding BeamLayers}" Height="140" BorderThickness="0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" Margin="2"/>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </GroupBox>
 
-        <TextBlock Grid.Row="2" Text="3. Dung sai Vị trí (Alignment):" FontWeight="Bold" Margin="0,10,0,5"/>
-        <ComboBox Grid.Row="3" ItemsSource="{Binding ToleranceOptions}" 
-                  SelectedItem="{Binding SelectedTolerance}" 
-                  DisplayMemberPath="DisplayName"/>
+            <GroupBox Header="2. Chọn Layer Text (Text Types):" Grid.Column="1">
+                <ListBox ItemsSource="{Binding TextLayers}" Height="140" BorderThickness="0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <CheckBox Content="{Binding Name}" IsChecked="{Binding IsSelected}" Margin="2"/>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </GroupBox>
+        </Grid>
 
-        <TextBlock Grid.Row="4" Grid.ColumnSpan="3" Text="4. Báo cáo lỗi:" FontWeight="Bold" Margin="0,15,0,5"/>
-        <DataGrid Grid.Row="5" Grid.ColumnSpan="3" ItemsSource="{Binding ErrorReport}" AutoGenerateColumns="False" IsReadOnly="True">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="ID Revit" Binding="{Binding ElementIdVal}" Width="80"/>
-                <DataGridTextColumn Header="Loại Lỗi" Binding="{Binding ErrorType}" Width="120"/>
-                <DataGridTextColumn Header="Thông tin CAD" Binding="{Binding CadValue}" Width="*"/>
-                <DataGridTextColumn Header="Thông tin Revit" Binding="{Binding RevitValue}" Width="*"/>
-            </DataGrid.Columns>
-        </DataGrid>
+        <GroupBox Header="3. Dung sai Kích thước &amp; Vị trí:" Grid.Row="1">
+            <ComboBox ItemsSource="{Binding ToleranceOptions}" 
+                      DisplayMemberPath="DisplayName"
+                      SelectedItem="{Binding SelectedTolerance}"
+                      Padding="5"/>
+        </GroupBox>
 
-        <StackPanel Grid.Row="6" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
-            <TextBlock Text="Màu sắc: " FontWeight="Bold"/>
-            <TextBlock Text="■ Sai Size" Foreground="Red" Margin="5,0"/>
-            <TextBlock Text="■ Sai Vị trí" Foreground="#FFD700" Margin="5,0"/>
-            <TextBlock Text="■ Dư Dầm" Foreground="Cyan" Margin="5,0"/>
-            <TextBlock Text="■ OK" Foreground="Blue" Margin="5,0"/>
-        </StackPanel>
+        <GroupBox Header="4. Báo cáo chi tiết (Nhấn vào tiêu đề cột để Sắp xếp):" Grid.Row="2">
+            <DataGrid ItemsSource="{Binding ErrorReport}" 
+                      SelectedItem="{Binding SelectedResult}" 
+                      AutoGenerateColumns="False" 
+                      CanUserAddRows="False"
+                      IsReadOnly="True"
+                      CanUserSortColumns="True" 
+                      AlternatingRowBackground="#FAFAFA"
+                      HorizontalGridLinesBrush="#EEEEEE"
+                      VerticalGridLinesBrush="#EEEEEE"
+                      RowHeight="28"
+                      BorderThickness="1"
+                      BorderBrush="#DDDDDD"
+                      SelectionMode="Single">
 
-        <StackPanel Grid.Row="7" Grid.ColumnSpan="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,15,0,0">
-            <Button Content="Sửa lỗi Kích thước" Command="{Binding FixErrorsCommand}" IsEnabled="{Binding CanFixErrors}" 
-                    Padding="10,5" Margin="0,0,10,0" Background="#C7F3C7"/>
-            <Button Content="Bắt đầu Kiểm tra" Command="{Binding RunAuditCommand}" Padding="10,5" FontWeight="Bold"/>
-        </StackPanel>
+                <DataGrid.RowStyle>
+                    <Style TargetType="DataGridRow">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Status}" Value="Red">
+                                <Setter Property="Background" Value="#FFF0F0"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Status}" Value="Yellow">
+                                <Setter Property="Background" Value="#FFFFE0"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Status}" Value="Cyan">
+                                <Setter Property="Background" Value="#F0FFFF"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Status}" Value="Error">
+                                <Setter Property="Background" Value="#F0F0F0"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </DataGrid.RowStyle>
+
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="ID Dầm" Binding="{Binding ElementId}" Width="90"/>
+
+                    <DataGridTemplateColumn Header="Trạng thái" Width="160" SortMemberPath="Status">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock FontWeight="Bold" VerticalAlignment="Center" Margin="10,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="{Binding Status}"/>
+
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Status}" Value="Blue">
+                                                    <Setter Property="Text" Value="✔ ĐÚNG"/>
+                                                    <Setter Property="Foreground" Value="Green"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Red">
+                                                    <Setter Property="Text" Value="✖ SAI KÍCH THƯỚC"/>
+                                                    <Setter Property="Foreground" Value="Red"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Yellow">
+                                                    <Setter Property="Text" Value="⚠ SAI VỊ TRÍ"/>
+                                                    <Setter Property="Foreground" Value="#DAA520"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Cyan">
+                                                    <Setter Property="Text" Value="? THIẾU DỮ LIỆU"/>
+                                                    <Setter Property="Foreground" Value="#008B8B"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Status}" Value="Error">
+                                                    <Setter Property="Text" Value="! LỖI INPUT"/>
+                                                    <Setter Property="Foreground" Value="Gray"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+
+                    <DataGridTextColumn Header="Text trên CAD" Binding="{Binding CadInfo}" Width="*"/>
+                    <DataGridTextColumn Header="Size trong Revit" Binding="{Binding RevitInfo}" Width="*"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </GroupBox>
+
+        <Grid Grid.Row="3" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Border BorderBrush="Gray" BorderThickness="1" CornerRadius="3" Padding="5" Background="#FAFAFA">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Chú giải màu trên View: " FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+
+                    <Rectangle Width="16" Height="16" Fill="Blue" Stroke="Gray" Margin="5,0,2,0"/>
+                    <TextBlock Text="Đúng (OK)" VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11"/>
+
+                    <Rectangle Width="16" Height="16" Fill="Red" Stroke="Gray" Margin="5,0,2,0"/>
+                    <TextBlock Text="Sai Kích Thước" VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11"/>
+
+                    <Rectangle Width="16" Height="16" Fill="Yellow" Stroke="Gray" Margin="5,0,2,0"/>
+                    <TextBlock Text="Sai Vị Trí (Lệch)" VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11"/>
+
+                    <Rectangle Width="16" Height="16" Fill="Cyan" Stroke="Gray" Margin="5,0,2,0"/>
+                    <TextBlock Text="Thiếu Text/Line CAD" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="11"/>
+                </StackPanel>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
+                <Button Content="Sửa lỗi (Coming Soon)" Command="{Binding FixErrorsCommand}" Width="140" Height="35" Margin="10,0,10,0"/>
+                <Button Content="Bắt đầu Kiểm tra" Command="{Binding RunAuditCommand}" Width="140" Height="35" FontWeight="Bold" Background="#DDDDDD"/>
+            </StackPanel>
+        </Grid>
     </Grid>
 </Window>

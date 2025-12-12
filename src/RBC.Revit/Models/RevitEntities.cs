@@ -1,6 +1,7 @@
 ﻿using System;
 using Autodesk.Revit.DB;
-using RBC.Core.Models; // Dùng lại Enum từ Core
+using RBC.Core.Models;
+using RBC.Core.Features.Auditor.Models; // Thêm dòng này để hiểu BeamAuditResult
 
 namespace RBC.Revit.Models
 {
@@ -61,7 +62,7 @@ namespace RBC.Revit.Models
         public double HeightMM { get; set; }
         public XYZ FlatCenter { get; set; }
         public XYZ FlatVector { get; set; }
-        public bool IsSimpleSize { get; set; } = false; // True nếu text dạng "200x300"
+        public bool IsSimpleSize { get; set; } = false;
     }
 
     // Class tổng hợp để xử lý logic
@@ -69,8 +70,10 @@ namespace RBC.Revit.Models
     {
         public BeamV30Data BeamData { get; }
         public CadTextItem MatchedCadText { get; set; }
-        public BeamAuditStatus Status { get; set; } // Enum từ Core
-        public AuditResultItem ErrorResult { get; set; } // Class từ Core
+        public BeamAuditStatus Status { get; set; }
+
+        // [FIX]: Sửa AuditResultItem thành BeamAuditResult
+        public BeamAuditResult ErrorResult { get; set; }
 
         public BeamAuditData(BeamV30Data beam)
         {

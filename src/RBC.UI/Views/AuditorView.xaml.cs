@@ -3,19 +3,20 @@ using RBC.UI.ViewModels;
 
 namespace RBC.UI.Views
 {
+    // Namespace RBC.UI.Views khớp với x:Class trong XAML
     public partial class AuditorView : Window
     {
-        // Property để truy cập ViewModel từ bên ngoài
-        public AuditorViewModel ViewModel { get; }
-
+        // Constructor dùng cho Revit Command (Injection ViewModel)
         public AuditorView(AuditorViewModel viewModel)
         {
             InitializeComponent();
-            ViewModel = viewModel;
-            DataContext = ViewModel;
+            DataContext = viewModel;
+        }
 
-            // Đăng ký hành động đóng cửa sổ
-            ViewModel.RequestClose = () => this.Close();
+        // Constructor mặc định (Bắt buộc cho WPF Designer)
+        public AuditorView()
+        {
+            InitializeComponent();
         }
     }
 }
