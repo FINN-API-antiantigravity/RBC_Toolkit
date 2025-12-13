@@ -11,15 +11,60 @@ namespace RBC.UI.ViewModels
 {
     public class AttachWallViewModel : ViewModelBase
     {
+        // Data Sources
+        private List<WallTypeItemViewModel> _allData;
+        private List<WallTypeItemViewModel> _selectionData;
+
         private string _searchText;
         private bool _isLoading;
+        private string _statusMessage;
+
+        // Scope Control
+        private bool _isScopeEntireView;
+        private bool _isScopeSelection;
+        private bool _hasSelection;
+
         private readonly Action<List<WallTypeItemViewModel>> _runAction;
 
-        // Action để đóng cửa sổ (View sẽ gán hàm Close vào đây)
         public Action CloseAction { get; set; }
-
         public ObservableCollection<WallTypeItemViewModel> WallGroups { get; set; }
         public ICollectionView WallGroupsView { get; private set; }
+
+        // --- PROPERTIES ---
+        public bool IsScopeEntireView
+        {
+            get => _isScopeEntireView;
+            set
+            {
+                if (_isScopeEntireView != value)
+                {
+                    _isScopeEntireView = value;
+                    OnPropertyChanged();
+                    if (value) RefreshData(_allData);
+                }
+            }
+        }
+
+        public bool IsScopeSelection
+        {
+            get => _isScopeSelection;
+            set
+            {
+                if (_isScopeSelection != value)
+                {
+                    _isScopeSelection = value;
+                    OnPropertyChanged();
+                    if (value) RefreshData(_selectionData);
+                }
+            }
+        }
+
+        // Biến này quyết định nút "Current Selection" có sáng hay không
+        public bool HasSelection
+        {
+            get => _hasSelection;
+            set { _hasSelection = value; OnPropertyChanged(); }
+        }
 
         public string SearchText
         {
@@ -38,43 +83,81 @@ namespace RBC.UI.ViewModels
         public bool IsLoading
         {
             get => _isLoading;
-            set
-            {
-                if (_isLoading != value)
-                {
-                    _isLoading = value;
-                    OnPropertyChanged();
-                }
-            }
+            set { if (_isLoading != value) { _isLoading = value; OnPropertyChanged(); CommandManager.InvalidateRequerySuggested(); } }
+        }
+
+        public string StatusMessage
+        {
+            get => _statusMessage;
+            set { _statusMessage = value; OnPropertyChanged(); }
         }
 
         public ICommand RunCommand { get; }
+        public ICommand SelectAllCommand { get; }
+        public ICommand SelectNoneCommand { get; }
 
-        public AttachWallViewModel(List<WallTypeItemViewModel> initialData, Action<List<WallTypeItemViewModel>> onRun)
+        // --- CONSTRUCTOR ---
+        public AttachWallViewModel(List<WallTypeItemViewModel> allData, List<WallTypeItemViewModel> selectionData, Action<List<WallTypeItemViewModel>> onRun)
         {
             _runAction = onRun;
-            WallGroups = new ObservableCollection<WallTypeItemViewModel>(initialData);
+            _allData = allData;
+            _selectionData = selectionData;
+
+            // Kiểm tra Selection đầu vào
+            HasSelection = (_selectionData != null && _selectionData.Count > 0);
+
+            WallGroups = new ObservableCollection<WallTypeItemViewModel>();
             WallGroupsView = CollectionViewSource.GetDefaultView(WallGroups);
             WallGroupsView.Filter = FilterWalls;
+
+            // Logic mặc định: Có chọn trước thì ưu tiên Selection, không thì chọn View
+            if (HasSelection)
+            {
+                IsScopeSelection = true;
+                IsScopeEntireView = false;
+                RefreshData(_selectionData);
+            }
+            else
+            {
+                IsScopeSelection = false;
+                IsScopeEntireView = true;
+                RefreshData(_allData);
+            }
+
+            // Commands
             RunCommand = new LocalRelayCommand<object>(ExecuteRun, CanExecuteRun);
+
+            // [NEW] Logic cho nút All / None
+            SelectAllCommand = new LocalRelayCommand<object>(p => SetSelection(true));
+            SelectNoneCommand = new LocalRelayCommand<object>(p => SetSelection(false));
+        }
+
+        private void RefreshData(List<WallTypeItemViewModel> source)
+        {
+            WallGroups.Clear();
+            if (source != null)
+            {
+                foreach (var item in source) WallGroups.Add(item);
+            }
+            StatusMessage = $"Hiển thị {WallGroups.Count} nhóm tường.";
+        }
+
+        private void SetSelection(bool isSelected)
+        {
+            foreach (var item in WallGroups) item.IsSelected = isSelected;
         }
 
         private void ExecuteRun(object obj)
         {
             var selectedItems = WallGroups.Where(x => x.IsSelected).ToList();
-
-            if (selectedItems.Any())
+            if (!selectedItems.Any())
             {
-                IsLoading = true;
-
-                // Chạy logic Revit
-                _runAction?.Invoke(selectedItems);
-
-                IsLoading = false;
-
-                // --- TỰ ĐỘNG ĐÓNG UI SAU KHI CHẠY XONG ---
-                CloseAction?.Invoke();
+                StatusMessage = "Chưa chọn loại tường nào!";
+                return;
             }
+            IsLoading = true;
+            StatusMessage = "Đang xử lý...";
+            _runAction?.Invoke(selectedItems);
         }
 
         private bool CanExecuteRun(object obj) => !IsLoading;
@@ -87,21 +170,14 @@ namespace RBC.UI.ViewModels
         }
     }
 
+    // Class Helper (để chạy Command)
     public class LocalRelayCommand<T> : ICommand
     {
         private readonly Action<T> _execute;
         private readonly Predicate<T> _canExecute;
-        public LocalRelayCommand(Action<T> execute, Predicate<T> canExecute = null)
-        {
-            _execute = execute;
-            _canExecute = canExecute;
-        }
+        public LocalRelayCommand(Action<T> execute, Predicate<T> canExecute = null) { _execute = execute; _canExecute = canExecute; }
         public bool CanExecute(object parameter) => _canExecute == null || _canExecute((T)parameter);
         public void Execute(object parameter) => _execute((T)parameter);
-        public event EventHandler CanExecuteChanged
-        {
-            add { CommandManager.RequerySuggested += value; }
-            remove { CommandManager.RequerySuggested -= value; }
-        }
+        public event EventHandler CanExecuteChanged { add { CommandManager.RequerySuggested += value; } remove { CommandManager.RequerySuggested -= value; } }
     }
 }

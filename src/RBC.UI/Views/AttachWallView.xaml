@@ -1,0 +1,122 @@
+﻿<Window x:Class="RBC.UI.Views.AttachWallView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:RBC.UI.ViewModels"
+        mc:Ignorable="d"
+        Title="Attach Wall Base (Smart V/G)" 
+        Height="550" Width="650"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Background="#F0F0F0">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+        <Style TargetType="DataGrid">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#828790"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="RowHeaderWidth" Value="0"/>
+            <Setter Property="GridLinesVisibility" Value="All"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="#E0E0E0"/>
+            <Setter Property="VerticalGridLinesBrush" Value="#E0E0E0"/>
+            <Setter Property="CanUserAddRows" Value="False"/>
+            <Setter Property="CanUserDeleteRows" Value="False"/>
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+            <Setter Property="SelectionMode" Value="Extended"/>
+        </Style>
+
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Height" Value="25"/>
+            <Setter Property="Background" Value="#F0F0F0"/>
+            <Setter Property="BorderBrush" Value="#E0E0E0"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+            <Setter Property="Padding" Value="5,0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <GroupBox Header="Phạm vi quét (Selection Scope)" Margin="0,0,0,5" Padding="5">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Content="Toàn bộ View (Active View)" 
+                                 IsChecked="{Binding IsScopeEntireView}" 
+                                 Margin="0,0,20,0" FontWeight="SemiBold"/>
+
+                    <RadioButton Content="Đối tượng đang chọn (Current Selection)" 
+                                 IsChecked="{Binding IsScopeSelection}" 
+                                 IsEnabled="{Binding HasSelection}"
+                                 ToolTip="Bạn cần chọn tường TRƯỚC khi chạy tool để dùng tính năng này."/>
+
+                    <TextBlock Text="(Chọn tường trước khi chạy lệnh)" 
+                               Visibility="{Binding HasSelection, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}"
+                               Foreground="Gray" FontStyle="Italic" VerticalAlignment="Center" Margin="5,0,0,0" FontSize="10"/>
+                </StackPanel>
+            </GroupBox>
+
+            <DockPanel>
+                <TextBlock Text="Filter Name:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Width="200" HorizontalAlignment="Left"/>
+            </DockPanel>
+        </StackPanel>
+
+        <DataGrid Grid.Row="1" x:Name="MainGrid" ItemsSource="{Binding WallGroupsView}">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Width="50">
+                    <DataGridTemplateColumn.Header>
+                        <TextBlock Text="Check"/>
+                    </DataGridTemplateColumn.Header>
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <CheckBox IsChecked="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}" 
+                                      HorizontalAlignment="Center"
+                                      Click="OnSmartCheckBoxClick"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+
+                <DataGridTextColumn Header="Wall Type Name" Binding="{Binding TypeName}" Width="*" IsReadOnly="True"/>
+
+                <DataGridTextColumn Header="Count" Binding="{Binding Count}" Width="60" IsReadOnly="True" ElementStyle="{StaticResource {x:Type TextBlock}}"/>
+
+                <DataGridCheckBoxColumn Header="Struct?" Binding="{Binding IsStructural}" Width="60" IsReadOnly="True"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Grid Grid.Row="2" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Orientation="Horizontal" Grid.Column="0">
+                <Button Content="All" Command="{Binding SelectAllCommand}" Width="60" Height="25" Margin="0,0,5,0"/>
+                <Button Content="None" Command="{Binding SelectNoneCommand}" Width="60" Height="25" Margin="0,0,15,0"/>
+
+                <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" Foreground="Blue" FontStyle="Italic"/>
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Grid.Column="1">
+                <Button Content="OK (Run)" Command="{Binding RunCommand}" Width="100" FontWeight="Bold" Margin="0,0,10,0" Height="25"/>
+                <Button Content="Cancel" IsCancel="True" Width="80" Height="25"/>
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.RowSpan="3" Background="#80FFFFFF" Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock Text="Đang xử lý Attach..." FontWeight="Bold" FontSize="14" Foreground="#007ACC"/>
+                <ProgressBar IsIndeterminate="True" Width="200" Height="5" Margin="0,5,0,0"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
