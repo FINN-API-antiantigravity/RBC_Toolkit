@@ -316,7 +316,7 @@ namespace RBC.Revit.Commands.Structure
             Transform transform = instance.GetTransform();
             string targetLayerLower = targetLayer.ToLower();
 
-            // Thử nhiều Options để lấy đủ geometry
+            // Thử nhiều Options — dùng CÁI ĐẦU TIÊN thành công, KHÔNG tích lũy
             var optionsList = new List<Options>
             {
                 new Options { ComputeReferences = false, IncludeNonVisibleObjects = false },
@@ -333,7 +333,9 @@ namespace RBC.Revit.Commands.Structure
 
                     ProcessGeometryForCurves(doc, geoElement, transform, targetLayerLower, lines, arcs);
                     
-                    // KHÔNG break sớm - tiếp tục thu thập từ tất cả options
+                    // FIX: Break sau khi tìm được — tránh vẽ trùng từ nhiều Options
+                    if (lines.Count > 0 || arcs.Count > 0)
+                        break;
                 }
                 catch { }
             }
@@ -353,15 +355,7 @@ namespace RBC.Revit.Commands.Structure
                 {
                     if (geoObj is GeometryInstance geoInst)
                     {
-                        // Đệ quy vào GeometryInstance - lấy TỪ CẢ HAI để đảm bảo không thiếu
-                        Transform nestedTransform = transform.Multiply(geoInst.Transform);
-                        
-                        // Lấy từ SymbolGeometry với transform
-                        var symbolGeo = geoInst.GetSymbolGeometry();
-                        if (symbolGeo != null)
-                            ProcessGeometryForCurves(doc, symbolGeo, nestedTransform, targetLayerLower, lines, arcs);
-                        
-                        // CŨNG lấy từ InstanceGeometry (đã có transform built-in)
+                        // Dùng GetInstanceGeometry() — trả geometry đã transform sẵn về project coordinates
                         var instanceGeo = geoInst.GetInstanceGeometry();
                         if (instanceGeo != null)
                             ProcessGeometryForCurves(doc, instanceGeo, Transform.Identity, targetLayerLower, lines, arcs);

@@ -11,6 +11,7 @@ namespace RBC.UI.Views
         public FloorVoidCutterView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
 
         private void SelectAll_Click(object sender, RoutedEventArgs e)

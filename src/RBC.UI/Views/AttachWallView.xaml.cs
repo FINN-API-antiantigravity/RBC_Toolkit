@@ -1,4 +1,4 @@
-﻿using RBC.Core.ViewModels;
+using RBC.Core.ViewModels;
 using RBC.UI.ViewModels;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,24 +10,25 @@ namespace RBC.UI.Views
         public AttachWallView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
 
-        // --- FIX LỖI CS1061: Đã bổ sung hàm xử lý sự kiện Click ---
+        // --- FIX L?I CS1061: �� b? sung h�m x? l� s? ki?n Click ---
         private void OnSmartCheckBoxClick(object sender, RoutedEventArgs e)
         {
             var checkBox = sender as CheckBox;
             if (checkBox == null) return;
 
-            // 1. Lấy dòng dữ liệu hiện tại (ViewModel của dòng đó)
+            // 1. L?y d�ng d? li?u hi?n t?i (ViewModel c?a d�ng d�)
             var currentItem = checkBox.DataContext as WallTypeItemViewModel;
 
-            // 2. Kiểm tra xem dòng này có nằm trong danh sách đang Highlight (Shift/Ctrl select) hay không
-            // MainGrid là tên x:Name="MainGrid" ta đã đặt bên XAML
+            // 2. Ki?m tra xem d�ng n�y c� n?m trong danh s�ch dang Highlight (Shift/Ctrl select) hay kh�ng
+            // MainGrid l� t�n x:Name="MainGrid" ta d� d?t b�n XAML
             if (MainGrid.SelectedItems.Contains(currentItem) && MainGrid.SelectedItems.Count > 1)
             {
                 bool isChecked = checkBox.IsChecked == true;
 
-                // 3. Áp dụng trạng thái tick cho tất cả các dòng đang được bôi xanh (Highlight)
+                // 3. �p d?ng tr?ng th�i tick cho t?t c? c�c d�ng dang du?c b�i xanh (Highlight)
                 foreach (var item in MainGrid.SelectedItems)
                 {
                     if (item is WallTypeItemViewModel wallItem)

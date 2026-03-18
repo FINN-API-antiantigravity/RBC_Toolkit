@@ -10,6 +10,7 @@ namespace RBC.UI.Views
         public AutoWallProgressView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
 
         /// <summary>Cập nhật giai đoạn</summary>

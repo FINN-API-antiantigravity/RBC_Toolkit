@@ -7,6 +7,7 @@ namespace RBC.UI.Views
         public LinkToHostConverterView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

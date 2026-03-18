@@ -7,6 +7,7 @@ namespace RBC.UI.Views
         public FloorFromCadView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

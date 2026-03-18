@@ -431,20 +431,29 @@ namespace RBC.Revit.Services
             var markers = new List<XMarkerInfo>();
             DebugRejections.Clear();
             
+            // Lọc lines theo chiều dài hợp lệ cho dấu X
+            // < 30mm (0.098 ft): noise/annotation lines → phantom shafts
+            // > 3000mm (9.84 ft): structural lines, không phải dấu X
+            const double MIN_X_LINE_LENGTH = 0.098; // ~30mm
+            const double MAX_X_LINE_LENGTH = 9.84;  // ~3000mm
+            var validLines = lines.Where(l => l.Length >= MIN_X_LINE_LENGTH && l.Length <= MAX_X_LINE_LENGTH).ToList();
+            int filteredCount = lines.Count - validLines.Count;
+            if (filteredCount > 0)
+                DebugRejections.Add($"LENGTH_FILTER: {filteredCount} lines bị loại (< 30mm hoặc > 3000mm)");
+
             // Khử duplicate lines (cùng start+end hoặc ngược lại)
-            var uniqueLines = DeduplicateLines(lines);
+            var uniqueLines = DeduplicateLines(validLines);
             DebugUniqueLineCount = uniqueLines.Count;
 
-            var lineGroups = GroupLinesByProximity(uniqueLines, 2.0); // ~60cm
+            var lineGroups = GroupLinesByProximity(uniqueLines, 5.0); // ~150cm — mở rộng để bắt dấu X lớn
             DebugGroupCount = lineGroups.Count;
 
             foreach (var group in lineGroups)
             {
                 if (group.Count >= 2)
                 {
-                    // Tìm cặp lines tốt nhất trong group (best match)
-                    XMarkerInfo bestMarker = null;
-                    double bestScore = double.MaxValue;
+                    // Tìm TẤT CẢ cặp lines hợp lệ trong group (không chỉ best)
+                    var candidates = new List<(XMarkerInfo marker, double score, int lineIdx1, int lineIdx2)>();
 
                     for (int i = 0; i < group.Count - 1 && markers.Count < 500; i++)
                     {
@@ -453,48 +462,259 @@ namespace RBC.Revit.Services
                             var result = ValidateXMarkerPair(group[i], group[j]);
                             if (result != null)
                             {
-                                // Score = tổng hợp các chỉ số (càng nhỏ càng tốt)
                                 double lengthRatio = Math.Min(group[i].Length, group[j].Length) / 
                                                     Math.Max(group[i].Length, group[j].Length);
                                 double score = (1.0 - lengthRatio) + 
                                               Math.Abs(result.T - 0.5) + 
                                               Math.Abs(result.S - 0.5);
 
-                                if (score < bestScore)
+                                var endpoints = new List<XYZ>
                                 {
-                                    bestScore = score;
-                                    var endpoints = new List<XYZ>
-                                    {
-                                        group[i].GetEndPoint(0),
-                                        group[i].GetEndPoint(1),
-                                        group[j].GetEndPoint(0),
-                                        group[j].GetEndPoint(1)
-                                    };
+                                    group[i].GetEndPoint(0),
+                                    group[i].GetEndPoint(1),
+                                    group[j].GetEndPoint(0),
+                                    group[j].GetEndPoint(1)
+                                };
 
-                                    bestMarker = new XMarkerInfo
-                                    {
-                                        Center = result.Intersection,
-                                        Endpoints = endpoints,
-                                        Line1 = group[i],
-                                        Line2 = group[j]
-                                    };
-                                }
+                                var marker = new XMarkerInfo
+                                {
+                                    Center = result.Intersection,
+                                    Endpoints = endpoints,
+                                    Line1 = group[i],
+                                    Line2 = group[j]
+                                };
+
+                                candidates.Add((marker, score, i, j));
                             }
                         }
                     }
 
-                    if (bestMarker != null)
+                    // Sắp xếp theo score (tốt nhất trước) và greedy assign
+                    var usedLineIndices = new HashSet<int>();
+                    foreach (var (marker, score, idx1, idx2) in candidates.OrderBy(c => c.score))
                     {
-                        bool isDuplicate = markers.Any(m => m.Center.DistanceTo(bestMarker.Center) < X_MARKER_TOLERANCE * 3);
+                        // Mỗi line chỉ dùng 1 lần (tránh 1 line tạo nhiều X giả)
+                        if (usedLineIndices.Contains(idx1) || usedLineIndices.Contains(idx2))
+                            continue;
+
+                        bool isDuplicate = markers.Any(m => m.Center.DistanceTo(marker.Center) < X_MARKER_TOLERANCE * 3);
                         if (!isDuplicate)
                         {
-                            markers.Add(bestMarker);
+                            markers.Add(marker);
+                            usedLineIndices.Add(idx1);
+                            usedLineIndices.Add(idx2);
                         }
                     }
                 }
             }
 
             return markers;
+        }
+
+        /// <summary>
+        /// Tìm rectangles từ cặp nét SONG SONG chỉ khi có nét CẮT NGANG chứng minh thuộc dấu X.
+        /// An toàn: không match nhầm nét cấu kiện khác trùng layer.
+        /// </summary>
+        public List<List<XYZ>> FindParallelPairRectangles(List<Line> lines, List<XMarkerInfo> existingMarkers)
+        {
+            var rectangles = new List<List<XYZ>>();
+            
+            const double MIN_LEN = 0.098; // ~30mm
+            const double MAX_LEN = 9.84;  // ~3000mm
+            var validLines = lines.Where(l => l.Length >= MIN_LEN && l.Length <= MAX_LEN).ToList();
+
+            var usedIndices = new HashSet<int>();
+
+            for (int i = 0; i < validLines.Count && rectangles.Count < 500; i++)
+            {
+                if (usedIndices.Contains(i)) continue;
+
+                Line l1 = validLines[i];
+                XYZ d1 = (l1.GetEndPoint(1) - l1.GetEndPoint(0)).Normalize();
+
+                for (int j = i + 1; j < validLines.Count; j++)
+                {
+                    if (usedIndices.Contains(j)) continue;
+
+                    Line l2 = validLines[j];
+                    XYZ d2 = (l2.GetEndPoint(1) - l2.GetEndPoint(0)).Normalize();
+
+                    // Check 1: Song song (cross product ≈ 0)
+                    double cross = Math.Abs(d1.X * d2.Y - d1.Y * d2.X);
+                    if (cross > 0.15) continue;
+
+                    // Check 2: Chiều dài tương đương
+                    double lenRatio = Math.Min(l1.Length, l2.Length) / Math.Max(l1.Length, l2.Length);
+                    if (lenRatio < 0.5) continue;
+
+                    // Check 3: Khoảng cách hợp lý
+                    XYZ mid1 = (l1.GetEndPoint(0) + l1.GetEndPoint(1)) / 2.0;
+                    XYZ mid2 = (l2.GetEndPoint(0) + l2.GetEndPoint(1)) / 2.0;
+                    double midDist = mid1.DistanceTo(mid2);
+                    double maxLinLen = Math.Max(l1.Length, l2.Length);
+                    if (midDist < 0.033 || midDist > maxLinLen * 2.0) continue;
+
+                    // Check 4: Không trùng X marker đã tìm
+                    XYZ center = (mid1 + mid2) / 2.0;
+                    bool alreadyFound = existingMarkers.Any(m => m.Center.DistanceTo(center) < 0.5);
+                    if (alreadyFound) continue;
+
+                    // ★ CHECK AN TOÀN: Phải có nét CẮT NGANG cả 2 nét song song
+                    bool hasCrossingEvidence = HasCrossingLineBetween(l1, l2, validLines, i, j);
+                    if (!hasCrossingEvidence) continue;
+
+                    // Tạo rectangle từ 4 endpoints
+                    var endpoints = new List<XYZ>
+                    {
+                        l1.GetEndPoint(0), l1.GetEndPoint(1),
+                        l2.GetEndPoint(0), l2.GetEndPoint(1)
+                    };
+
+                    double minX = endpoints.Min(p => p.X);
+                    double maxX = endpoints.Max(p => p.X);
+                    double minY = endpoints.Min(p => p.Y);
+                    double maxY = endpoints.Max(p => p.Y);
+
+                    if (maxX - minX < 0.01 || maxY - minY < 0.01) continue;
+
+                    var rect = new List<XYZ>
+                    {
+                        new XYZ(minX, minY, 0), new XYZ(maxX, minY, 0),
+                        new XYZ(maxX, maxY, 0), new XYZ(minX, maxY, 0)
+                    };
+
+                    // Kiểm tra trùng
+                    bool isDup = rectangles.Any(r =>
+                    {
+                        XYZ rc = new XYZ(r.Average(p => p.X), r.Average(p => p.Y), 0);
+                        return rc.DistanceTo(center) < 0.3;
+                    });
+                    if (isDup) continue;
+
+                    rectangles.Add(rect);
+                    usedIndices.Add(i);
+                    usedIndices.Add(j);
+                    break;
+                }
+            }
+
+            return rectangles;
+        }
+
+        /// <summary>
+        /// Kiểm tra có nét cắt ngang cả 2 nét song song (chứng minh thuộc dấu X)
+        /// </summary>
+        private bool HasCrossingLineBetween(Line l1, Line l2, List<Line> allLines, int skipI, int skipJ)
+        {
+            XYZ mid1 = (l1.GetEndPoint(0) + l1.GetEndPoint(1)) / 2.0;
+            XYZ mid2 = (l2.GetEndPoint(0) + l2.GetEndPoint(1)) / 2.0;
+            XYZ center = (mid1 + mid2) / 2.0;
+            double searchRadius = Math.Max(l1.Length, l2.Length) * 1.5;
+
+            XYZ d1 = (l1.GetEndPoint(1) - l1.GetEndPoint(0)).Normalize();
+
+            for (int k = 0; k < allLines.Count; k++)
+            {
+                if (k == skipI || k == skipJ) continue;
+
+                Line candidate = allLines[k];
+                XYZ midC = (candidate.GetEndPoint(0) + candidate.GetEndPoint(1)) / 2.0;
+                
+                // Nét phải gần vùng cặp song song
+                if (midC.DistanceTo(center) > searchRadius) continue;
+
+                // Nét phải KHÔNG song song với cặp (phải cắt ngang)
+                XYZ dC = (candidate.GetEndPoint(1) - candidate.GetEndPoint(0)).Normalize();
+                double crossAngle = Math.Abs(d1.X * dC.Y - d1.Y * dC.X);
+                if (crossAngle < 0.15) continue; // Song song → skip
+
+                // Nét cắt ngang tồn tại → cặp song song thuộc dấu X
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Mở rộng rectangles từ X markers ra nét song song bao ngoài (nếu có).
+        /// Trả về rectangles mới (đã expand) thay thế rectangles gốc.
+        /// </summary>
+        public List<List<XYZ>> ExpandRectsWithParallelLines(
+            List<List<XYZ>> xRects, List<XMarkerInfo> xMarkers, List<Line> allLines)
+        {
+            var result = new List<List<XYZ>>();
+
+            for (int r = 0; r < xRects.Count; r++)
+            {
+                var rect = xRects[r];
+                if (r >= xMarkers.Count)
+                {
+                    result.Add(rect);
+                    continue;
+                }
+
+                var marker = xMarkers[r];
+                XYZ xCenter = marker.Center;
+                double xSize = Math.Max(
+                    marker.Endpoints.Max(p => p.X) - marker.Endpoints.Min(p => p.X),
+                    marker.Endpoints.Max(p => p.Y) - marker.Endpoints.Min(p => p.Y));
+                double searchRadius = xSize * 2.0; // Tìm trong vùng 2x kích thước X
+
+                // Tìm tất cả nét song song gần X marker
+                var nearbyParallels = new List<Line>();
+                foreach (var line in allLines)
+                {
+                    XYZ lineMid = (line.GetEndPoint(0) + line.GetEndPoint(1)) / 2.0;
+                    if (lineMid.DistanceTo(xCenter) > searchRadius) continue;
+
+                    // Kiểm tra nét có cùng layer/hướng với cạnh X không
+                    // Nét phải song song với 1 trong 2 nét X
+                    XYZ lineDir = (line.GetEndPoint(1) - line.GetEndPoint(0)).Normalize();
+                    XYZ xDir1 = (marker.Line1.GetEndPoint(1) - marker.Line1.GetEndPoint(0)).Normalize();
+                    XYZ xDir2 = (marker.Line2.GetEndPoint(1) - marker.Line2.GetEndPoint(0)).Normalize();
+
+                    double cross1 = Math.Abs(lineDir.X * xDir1.Y - lineDir.Y * xDir1.X);
+                    double cross2 = Math.Abs(lineDir.X * xDir2.Y - lineDir.Y * xDir2.X);
+
+                    // Nét KHÔNG song song với cả 2 nét X → có thể là boundary
+                    // Nét VUÔNG GÓC hoặc gần vuông góc → boundary rõ ràng
+                    bool isPerp1 = cross1 > 0.7; // >~45° so với line1
+                    bool isPerp2 = cross2 > 0.7;
+                    if (!isPerp1 && !isPerp2) continue;
+
+                    nearbyParallels.Add(line);
+                }
+
+                if (nearbyParallels.Count >= 2)
+                {
+                    // Expand rect bằng cách kết hợp endpoints nét // + nét X
+                    var allEndpoints = new List<XYZ>();
+                    allEndpoints.AddRange(marker.Endpoints);
+                    foreach (var pl in nearbyParallels)
+                    {
+                        allEndpoints.Add(pl.GetEndPoint(0));
+                        allEndpoints.Add(pl.GetEndPoint(1));
+                    }
+
+                    double minX = allEndpoints.Min(p => p.X);
+                    double maxX = allEndpoints.Max(p => p.X);
+                    double minY = allEndpoints.Min(p => p.Y);
+                    double maxY = allEndpoints.Max(p => p.Y);
+
+                    result.Add(new List<XYZ>
+                    {
+                        new XYZ(minX, minY, 0), new XYZ(maxX, minY, 0),
+                        new XYZ(maxX, maxY, 0), new XYZ(minX, maxY, 0)
+                    });
+                }
+                else
+                {
+                    // Không có nét // → giữ rect gốc
+                    result.Add(rect);
+                }
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -516,48 +736,36 @@ namespace RBC.Revit.Services
             // === Kiểm tra 1: Không song song ===
             double cross = d1x * d2y - d1y * d2x;
             if (Math.Abs(cross) < 1e-10)
-            {
-                DebugRejections.Add($"PARALLEL: L={line1.Length * 304.8:F0}mm + L={line2.Length * 304.8:F0}mm");
                 return null;
-            }
 
             // === Tính giao điểm ===
             double t = ((p3.X - p1.X) * d2y - (p3.Y - p1.Y) * d2x) / cross;
             double s = ((p3.X - p1.X) * d1y - (p3.Y - p1.Y) * d1x) / cross;
 
-            // === Kiểm tra 2: Giao điểm nằm TRONG cả 2 lines ===
-            // t,s ∈ [0.15, 0.85]
-            if (t < 0.15 || t > 0.85 || s < 0.15 || s > 0.85)
-            {
-                DebugRejections.Add($"POSITION: t={t:F2}, s={s:F2}  L={line1.Length * 304.8:F0}+{line2.Length * 304.8:F0}mm");
+            // === Kiểm tra 2: Giao điểm nằm trên/gần đoạn thẳng ===
+            // Nới lỏng: cho phép nét ngắn hơn hoặc dài hơn 1 chút
+            if (t < -0.15 || t > 1.15 || s < -0.15 || s > 1.15)
                 return null;
-            }
 
-            // === Kiểm tra 3: Chiều dài gần bằng nhau (ratio >= 0.5) ===
+            // === Kiểm tra 3: Tỷ lệ chiều dài ===
+            // Cho phép lỗ rất dẹt (200x2000mm = ratio 0.1)
             double len1 = line1.Length;
             double len2 = line2.Length;
             double lengthRatio = Math.Min(len1, len2) / Math.Max(len1, len2);
-            if (lengthRatio < 0.5)
-            {
-                DebugRejections.Add($"LENGTH: ratio={lengthRatio:F2}  L={len1 * 304.8:F0}+{len2 * 304.8:F0}mm");
+            if (lengthRatio < 0.10)
                 return null;
-            }
 
-            // === Kiểm tra 4: Góc giao nhau hợp lệ (20° - 160°) ===
+            // === Kiểm tra 4: Góc giữa 2 nét ===
             XYZ dir1 = new XYZ(d1x, d1y, 0).Normalize();
             XYZ dir2 = new XYZ(d2x, d2y, 0).Normalize();
             double dotProduct = Math.Abs(dir1.DotProduct(dir2));
             double angleDeg = Math.Acos(Math.Min(1.0, dotProduct)) * 180.0 / Math.PI;
             
-            // Góc giữa 2 nét: phải nằm trong [5°, 87°]
-            if (angleDeg < 5 || angleDeg > 87)
-            {
-                DebugRejections.Add($"ANGLE: {angleDeg:F1}°  L={len1 * 304.8:F0}+{len2 * 304.8:F0}mm");
+            // Cho phép góc từ 5° đến 91° (gần song song hoặc vuông góc đều OK)
+            if (angleDeg < 5 || angleDeg > 91)
                 return null;
-            }
 
-            // === Kiểm tra 5: 4 đầu mút phải cân đối (symmetry) ===
-            // Khoảng cách từ mỗi endpoint đến giao điểm phải gần nhau
+            // === Kiểm tra 5: Symmetry (đối xứng) ===
             double ix = p1.X + t * d1x;
             double iy = p1.Y + t * d1y;
             XYZ intersection = new XYZ(ix, iy, 0);
@@ -571,12 +779,9 @@ namespace RBC.Revit.Services
             };
             double minDist = distances.Min();
             double maxDist = distances.Max();
-            double symmetryRatio = minDist / maxDist;
-            if (symmetryRatio < 0.25)
-            {
-                DebugRejections.Add($"SYMMETRY: ratio={symmetryRatio:F2}  dists={string.Join(",", distances.Select(d => (d * 304.8).ToString("F0")))}");
+            // Cho phép X rất lệch (1 cạnh rất ngắn so với cạnh kia)
+            if (maxDist == 0 || (minDist / maxDist) < 0.02)
                 return null;
-            }
 
             // ✓ Hợp lệ
             double x = p1.X + t * d1x;
@@ -603,38 +808,39 @@ namespace RBC.Revit.Services
         }
 
         /// <summary>
-        /// Khử các lines trùng lặp (cùng tọa độ start+end hoặc ngược lại)
+        /// Khử các lines trùng lặp — O(n) bằng HashSet với rounded coordinates
         /// </summary>
         private List<Line> DeduplicateLines(List<Line> lines)
         {
             var unique = new List<Line>();
-            const double tol = 0.005; // ~1.5mm
+            var seen = new HashSet<long>();
+            const int ROUND = 3; // round to 3 decimals ≈ 0.3mm precision
 
             foreach (var line in lines)
             {
                 var s = line.GetEndPoint(0);
                 var e = line.GetEndPoint(1);
-                bool isDuplicate = false;
 
-                foreach (var existing in unique)
-                {
-                    var es = existing.GetEndPoint(0);
-                    var ee = existing.GetEndPoint(1);
+                // Hash cả 2 chiều (forward + reverse)
+                long h1 = HashLine(s.X, s.Y, e.X, e.Y, ROUND);
+                long h2 = HashLine(e.X, e.Y, s.X, s.Y, ROUND);
+                long key = Math.Min(h1, h2); // canonical form
 
-                    // Kiểm tra cùng chiều hoặc ngược chiều
-                    if ((s.DistanceTo(es) < tol && e.DistanceTo(ee) < tol) ||
-                        (s.DistanceTo(ee) < tol && e.DistanceTo(es) < tol))
-                    {
-                        isDuplicate = true;
-                        break;
-                    }
-                }
-
-                if (!isDuplicate)
+                if (seen.Add(key))
                     unique.Add(line);
             }
 
             return unique;
+        }
+
+        private static long HashLine(double x1, double y1, double x2, double y2, int decimals)
+        {
+            long a = (long)(Math.Round(x1, decimals) * 10000);
+            long b = (long)(Math.Round(y1, decimals) * 10000);
+            long c = (long)(Math.Round(x2, decimals) * 10000);
+            long d = (long)(Math.Round(y2, decimals) * 10000);
+            // Combine with prime multipliers
+            return a * 1000003L + b * 1000033L + c * 1000037L + d * 1000039L;
         }
 
         /// <summary>
@@ -949,29 +1155,54 @@ namespace RBC.Revit.Services
 
         #endregion
 
+        /// <summary>
+        /// Group lines bằng spatial grid — O(n) thay vì O(n²)
+        /// </summary>
         private List<List<Line>> GroupLinesByProximity(List<Line> lines, double tolerance)
         {
-            var groups = new List<List<Line>>();
-            var used = new HashSet<int>();
+            // Spatial grid: mỗi cell = tolerance x tolerance
+            var grid = new Dictionary<long, List<int>>();
+            var midpoints = new XYZ[lines.Count];
 
             for (int i = 0; i < lines.Count; i++)
             {
-                if (used.Contains(i)) continue;
+                midpoints[i] = (lines[i].GetEndPoint(0) + lines[i].GetEndPoint(1)) / 2.0;
+                long key = GridKey(midpoints[i].X, midpoints[i].Y, tolerance);
+                if (!grid.ContainsKey(key))
+                    grid[key] = new List<int>();
+                grid[key].Add(i);
+            }
+
+            var groups = new List<List<Line>>();
+            var used = new bool[lines.Count];
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (used[i]) continue;
 
                 var group = new List<Line> { lines[i] };
-                used.Add(i);
+                used[i] = true;
 
-                XYZ center1 = (lines[i].GetEndPoint(0) + lines[i].GetEndPoint(1)) / 2.0;
+                // Kiểm tra 9 cells lân cận (3x3)
+                long cx = (long)Math.Floor(midpoints[i].X / tolerance);
+                long cy = (long)Math.Floor(midpoints[i].Y / tolerance);
 
-                for (int j = i + 1; j < lines.Count; j++)
+                for (long dx = -1; dx <= 1; dx++)
                 {
-                    if (used.Contains(j)) continue;
-
-                    XYZ center2 = (lines[j].GetEndPoint(0) + lines[j].GetEndPoint(1)) / 2.0;
-                    if (center1.DistanceTo(center2) < tolerance)
+                    for (long dy = -1; dy <= 1; dy++)
                     {
-                        group.Add(lines[j]);
-                        used.Add(j);
+                        long neighborKey = (cx + dx) * 1000003L + (cy + dy);
+                        if (!grid.ContainsKey(neighborKey)) continue;
+
+                        foreach (int j in grid[neighborKey])
+                        {
+                            if (used[j] || j == i) continue;
+                            if (midpoints[i].DistanceTo(midpoints[j]) < tolerance)
+                            {
+                                group.Add(lines[j]);
+                                used[j] = true;
+                            }
+                        }
                     }
                 }
 
@@ -979,6 +1210,11 @@ namespace RBC.Revit.Services
             }
 
             return groups;
+        }
+
+        private static long GridKey(double x, double y, double cellSize)
+        {
+            return (long)Math.Floor(x / cellSize) * 1000003L + (long)Math.Floor(y / cellSize);
         }
 
         private List<List<XYZ>> GroupPointsByProximity(List<XYZ> points, double tolerance)

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 		<TargetFramework>net48</TargetFramework>
@@ -30,7 +30,11 @@
 	</ItemGroup>
 
 	<Target Name="PostBuild" AfterTargets="PostBuildEvent">
-	  <Exec Command="if not exist &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot; mkdir &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(ProjectDir)RBC_Toolkit.addin&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(TargetDir)RBC.Revit.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(TargetDir)RBC.UI.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(TargetDir)RBC.Core.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;" />
+	  <Exec Command="tasklist /FI &quot;IMAGENAME eq Revit.exe&quot; 2>NUL | find /I &quot;Revit.exe&quot; >NUL" IgnoreExitCode="true">
+	    <Output TaskParameter="ExitCode" PropertyName="RevitRunning" />
+	  </Exec>
+	  <Message Condition="'$(RevitRunning)'=='0'" Importance="high" Text="[WARNING] Revit dang chay — KHONG copy DLL. Dong Revit roi build lai hoac chay install.ps1" />
+	  <Exec Condition="'$(RevitRunning)'!='0'" Command="if not exist &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot; mkdir &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy /Y &quot;$(ProjectDir)RBC_Toolkit.addin&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy /Y &quot;$(TargetDir)RBC.Revit.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy /Y &quot;$(TargetDir)RBC.UI.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy /Y &quot;$(TargetDir)RBC.Core.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;" />
 	</Target>
 
 </Project>

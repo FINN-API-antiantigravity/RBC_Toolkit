@@ -10,6 +10,7 @@ namespace RBC.UI.Views
         public AutoFinishView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

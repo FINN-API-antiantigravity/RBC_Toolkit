@@ -7,6 +7,7 @@ namespace RBC.UI.Views
         public ShaftErrorView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

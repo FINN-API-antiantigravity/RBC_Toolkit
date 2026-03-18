@@ -112,6 +112,7 @@ namespace RBC.Revit.Commands.Structure
                 // Bước 1c: Vẽ TẤT CẢ lines thành Detail Lines (giống MarkXPositions)
                 int drawnLineCount = 0;
                 int tooShortCount = 0;
+                var allDetailLineIds = new List<ElementId>(); // Track để xóa sau
 
                 using (Transaction trans = new Transaction(doc, $"Bước 1: Vẽ nét từ layer {selectedLayer}"))
                 {
@@ -135,8 +136,12 @@ namespace RBC.Revit.Commands.Structure
                             Line flatLine = Line.CreateBound(start, end);
                             DetailCurve detailCurve = doc.Create.NewDetailCurve(activeView, flatLine);
 
-                            if (detailCurve != null && lineStyle != null)
-                                detailCurve.LineStyle = lineStyle;
+                            if (detailCurve != null)
+                            {
+                                if (lineStyle != null)
+                                    detailCurve.LineStyle = lineStyle;
+                                allDetailLineIds.Add(detailCurve.Id);
+                            }
 
                             drawnLineCount++;
                         }
@@ -167,11 +172,26 @@ namespace RBC.Revit.Commands.Structure
                     ? $"→ Merge thành {mergedPolygons.Count} đường bao (L/U/T)\n\n"
                     : "\n";
 
+                // Debug: thống kê rejection
+                string debugInfo = "";
+                if (cadExtractor.DebugRejections.Count > 0)
+                {
+                    var rejectionSummary = cadExtractor.DebugRejections
+                        .GroupBy(r => r.Split(':')[0])
+                        .Select(g => $"  {g.Key}: {g.Count()}")
+                        .Take(5);
+                    debugInfo = $"\n\n[DEBUG] Lines input: {allLines.Count}" +
+                                $"\n  Unique: {cadExtractor.DebugUniqueLineCount}" +
+                                $"\n  Groups: {cadExtractor.DebugGroupCount}" +
+                                $"\n  Rejections:\n{string.Join("\n", rejectionSummary)}";
+                }
+
                 var confirmResult = TaskDialog.Show("Shaft từ CAD",
                     $"Bước 1: Đã vẽ {drawnLineCount} nét từ layer \"{selectedLayer}\"\n\n" +
                     $"Bước 2: Nhận diện {xMarkers.Count} dấu X → {individualRects.Count} rectangles\n" +
                     mergeInfo +
-                    "Tiến hành vẽ đường bao?",
+                    debugInfo +
+                    "\n\nTiến hành vẽ đường bao?",
                     TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
 
                 if (confirmResult != TaskDialogResult.Yes)
@@ -198,7 +218,9 @@ namespace RBC.Revit.Commands.Structure
                                 if (!p1.IsAlmostEqualTo(p2, 0.001))
                                 {
                                     Line detailLine = Line.CreateBound(p1, p2);
-                                    doc.Create.NewDetailCurve(activeView, detailLine);
+                                    var boundaryLine = doc.Create.NewDetailCurve(activeView, detailLine);
+                                    if (boundaryLine != null)
+                                        allDetailLineIds.Add(boundaryLine.Id);
                                 }
                             }
                             polyCount++;
@@ -229,11 +251,10 @@ namespace RBC.Revit.Commands.Structure
                 var shaftConfirm = TaskDialog.Show("Shaft từ CAD",
                     $"Bước 1-2 hoàn thành:\n" +
                     $"  • {drawnLineCount} nét, {polyCount} đường bao, {xMarkers.Count} dấu X\n\n" +
-                    $"Bước 3: Tạo 1 Shaft Opening?\n" +
+                    $"Bước 3: Tạo {mergedPolygons.Count} Shaft Opening riêng lẻ?\n" +
                     $"  • Level: {selectedLevel.Name}\n" +
                     $"  • Offset: ±1000mm\n" +
-                    $"  • Boundary: {mergedPolygons.Count} loops\n" +
-                    $"  • Symbolic X: {xMarkers.Count} dấu X",
+                    $"  • Sau khi tạo xong sẽ tự động xóa detail lines",
                     TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
 
                 if (shaftConfirm != TaskDialogResult.Yes)
@@ -250,24 +271,23 @@ namespace RBC.Revit.Commands.Structure
 
                 try
                 {
-                    Opening shaftOpening = null;
-                    int addedBoundaryLoops = 0;
+                    int successCount = 0;
+                    int failCount = 0;
                     string stepErrors = "";
-                    int basePolyIndex = -1;
 
-                    // Thử từng polygon làm base profile tới khi tạo được Shaft hợp lệ
-                    for (int pi = 0; pi < mergedPolygons.Count; pi++)
+                    // ★ PERF: Tạo TẤT CẢ shafts trong 1 transaction duy nhất
+                    // NewOpening() không dùng SketchEditScope → an toàn batch
+                    using (Transaction trans = new Transaction(doc, "Tạo Shaft Openings"))
                     {
-                        using (Transaction trans = new Transaction(doc, "Bước 3: Tạo base Shaft"))
-                        {
-                            trans.Start();
-                            var failOpts = trans.GetFailureHandlingOptions();
-                            var shaftHandler = new ShaftFailureHandler();
-                            failOpts.SetFailuresPreprocessor(shaftHandler);
-                            trans.SetFailureHandlingOptions(failOpts);
+                        trans.Start();
+                        var failOpts = trans.GetFailureHandlingOptions();
+                        var shaftHandler = new ShaftFailureHandler();
+                        failOpts.SetFailuresPreprocessor(shaftHandler);
+                        trans.SetFailureHandlingOptions(failOpts);
 
+                        foreach (var poly in mergedPolygons)
+                        {
                             CurveArray profile = new CurveArray();
-                            var poly = mergedPolygons[pi];
                             for (int i = 0; i < poly.Count; i++)
                             {
                                 int next = (i + 1) % poly.Count;
@@ -277,13 +297,11 @@ namespace RBC.Revit.Commands.Structure
                                     profile.Append(Line.CreateBound(p1, p2));
                             }
 
-                            Opening tempOpening = null;
                             try
                             {
-                                tempOpening = doc.Create.NewOpening(selectedLevel, selectedLevel, profile);
+                                Opening tempOpening = doc.Create.NewOpening(selectedLevel, selectedLevel, profile);
                                 if (tempOpening != null)
                                 {
-                                    // Theo yêu cầu: offset luôn là +- 1000mm (3.28084 feet)
                                     var baseOffsetParam = tempOpening.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET);
                                     if (baseOffsetParam != null && !baseOffsetParam.IsReadOnly)
                                         baseOffsetParam.Set(-OFFSET_FEET);
@@ -291,103 +309,28 @@ namespace RBC.Revit.Commands.Structure
                                     var topOffsetParam = tempOpening.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET);
                                     if (topOffsetParam != null && !topOffsetParam.IsReadOnly)
                                         topOffsetParam.Set(OFFSET_FEET);
+
+                                    successCount++;
                                 }
-                            }
-                            catch { }
-
-                            trans.Commit();
-
-                            // Thu thập lỗi từ handler
-                            allCollectedErrors.AddRange(shaftHandler.CollectedErrors);
-
-                            // Nếu commit thành công và opening tồn tại trong database -> lưu lại làm base
-                            if (trans.GetStatus() == TransactionStatus.Committed && tempOpening != null && tempOpening.IsValidObject)
-                            {
-                                shaftOpening = tempOpening;
-                                basePolyIndex = pi;
-                                shaftCount = 1;
-                                addedBoundaryLoops = 1;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (shaftOpening == null || !shaftOpening.IsValidObject)
-                    {
-                        shaftErrorMsg = "Không thể tạo shaft (tất cả đường bao đều không cắt qua sàn).";
-                    }
-                    else
-                    {
-                        // SketchEditScope: thêm remaining boundary loops
-                        if (mergedPolygons.Count > 1)
-                        {
-                            var sketchId = shaftOpening.SketchId;
-                            var sketch = doc.GetElement(sketchId) as Sketch;
-
-                            if (sketch != null)
-                            {
-                                var sketchPlane = sketch.SketchPlane;
-                                double sketchZ = sketchPlane.GetPlane().Origin.Z;
-
-                                using (var editScope = new SketchEditScope(doc, "Thêm boundary loops"))
+                                else
                                 {
-                                    editScope.Start(sketchId);
-
-                                    using (Transaction trans = new Transaction(doc, "Thêm boundary lines"))
-                                    {
-                                        trans.Start();
-
-                                        for (int pi = 0; pi < mergedPolygons.Count; pi++)
-                                        {
-                                            if (pi == basePolyIndex) continue; // Bỏ qua base polygon đã tạo
-
-                                            try
-                                            {
-                                                var polygon = mergedPolygons[pi];
-                                                for (int i = 0; i < polygon.Count; i++)
-                                                {
-                                                    int next = (i + 1) % polygon.Count;
-                                                    XYZ p1 = new XYZ(polygon[i].X, polygon[i].Y, sketchZ);
-                                                    XYZ p2 = new XYZ(polygon[next].X, polygon[next].Y, sketchZ);
-
-                                                    if (!p1.IsAlmostEqualTo(p2, 0.001))
-                                                        doc.Create.NewModelCurve(Line.CreateBound(p1, p2), sketchPlane);
-                                                }
-                                                addedBoundaryLoops++;
-                                            }
-                                            catch (Exception bEx)
-                                            {
-                                                stepErrors += $"Loop {pi}: {bEx.Message}\n";
-                                            }
-                                        }
-
-                                        trans.Commit();
-                                    }
-
-                                    try
-                                    {
-                                        var sketchCallback = new SketchEditCallback();
-                                        editScope.Commit(sketchCallback);
-                                        allCollectedErrors.AddRange(sketchCallback.CollectedErrors);
-                                    }
-                                    catch (Exception editEx)
-                                    {
-                                        stepErrors += $"Lỗi thêm đường bao: {editEx.Message}\n";
-                                    }
-                                    
-                                    // Sau khi commit SketchEditScope, Revit có thể đã xóa base shaft nếu sketch quá lỗi
-                                    if (shaftOpening != null && !shaftOpening.IsValidObject)
-                                    {
-                                        shaftCount = 0;
-                                        stepErrors += "Revit đã tự động hủy Shaft do đường bao lỗi hoặc không cắt qua sàn.\n";
-                                    }
+                                    failCount++;
                                 }
+                            }
+                            catch
+                            {
+                                failCount++;
                             }
                         }
 
-                        shaftErrorMsg = $"Boundary loops: {addedBoundaryLoops}/{mergedPolygons.Count}" +
-                                        (!string.IsNullOrEmpty(stepErrors) ? $"\n{stepErrors}" : "");
+                        trans.Commit();
+                        allCollectedErrors.AddRange(shaftHandler.CollectedErrors);
                     }
+
+                    shaftCount = successCount;
+                    shaftErrorMsg = $"Thành công: {successCount}/{mergedPolygons.Count}";
+                    if (failCount > 0)
+                        shaftErrorMsg += $" ({failCount} lỗi)";
                 }
                 catch (Exception ex)
                 {
@@ -395,12 +338,36 @@ namespace RBC.Revit.Commands.Structure
                     System.Diagnostics.Debug.WriteLine($"Shaft error: {ex.Message}\n{ex.StackTrace}");
                 }
 
+                // Bước 4: Xóa tất cả detail lines (Step 1 + Step 2) — dọn dẹp sau khi tạo shaft
+                int deletedDetailCount = 0;
+                if (allDetailLineIds.Count > 0)
+                {
+                    using (Transaction cleanTrans = new Transaction(doc, "Xóa detail lines tạm"))
+                    {
+                        cleanTrans.Start();
+                        foreach (var detailId in allDetailLineIds)
+                        {
+                            try
+                            {
+                                if (doc.GetElement(detailId) != null)
+                                {
+                                    doc.Delete(detailId);
+                                    deletedDetailCount++;
+                                }
+                            }
+                            catch { }
+                        }
+                        cleanTrans.Commit();
+                    }
+                }
+
                 // Báo cáo kết quả
                 TaskDialog.Show("Shaft từ CAD",
                     $"Hoàn thành!\n\n" +
                     $"Bước 1 - Vẽ nét: {drawnLineCount} lines\n" +
                     $"Bước 2 - Đường bao: {polyCount} polygons\n" +
-                    $"Bước 3 - Shaft: {shaftCount} opening ({shaftErrorMsg})");
+                    $"Bước 3 - Shaft: {shaftCount} opening ({shaftErrorMsg})\n" +
+                    $"Bước 4 - Xóa detail: {deletedDetailCount} lines");
 
                 // Bước 4: Hiển thị UI danh sách lỗi nếu có
                 if (allCollectedErrors.Count > 0)
@@ -573,6 +540,10 @@ namespace RBC.Revit.Commands.Structure
                     GeometryElement geoElement = instance.get_Geometry(opt);
                     if (geoElement == null) continue;
                     ProcessGeometryForLines(doc, geoElement, transform, targetLayerLower, lines);
+                    
+                    // FIX: Break sau khi tìm được — tránh vẽ trùng từ nhiều Options
+                    if (lines.Count > 0)
+                        break;
                 }
                 catch { }
             }
@@ -589,13 +560,7 @@ namespace RBC.Revit.Commands.Structure
                 {
                     if (geoObj is GeometryInstance geoInst)
                     {
-                        // Lấy từ SymbolGeometry với composed transform
-                        Transform nestedTransform = transform.Multiply(geoInst.Transform);
-                        var symbolGeo = geoInst.GetSymbolGeometry();
-                        if (symbolGeo != null)
-                            ProcessGeometryForLines(doc, symbolGeo, nestedTransform, targetLayerLower, lines);
-
-                        // CŨNG lấy từ InstanceGeometry (đã có transform built-in)
+                        // Dùng GetInstanceGeometry() — trả geometry đã transform sẵn về project coordinates
                         var instanceGeo = geoInst.GetInstanceGeometry();
                         if (instanceGeo != null)
                             ProcessGeometryForLines(doc, instanceGeo, Transform.Identity, targetLayerLower, lines);
@@ -723,34 +688,39 @@ namespace RBC.Revit.Commands.Structure
         {
             if (layers.Count == 0) return null;
 
-            var candidateLayers = layers.Take(4).ToList();
-
-            TaskDialog dialog = new TaskDialog("Chọn Layer Dấu X");
-            dialog.MainInstruction = "Không thể tự động xác định layer từ điểm pick.";
-            dialog.MainContent = "Hãy chọn layer chứa dấu X:";
-
-            if (candidateLayers.Count > 0)
-                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, candidateLayers[0]);
-            if (candidateLayers.Count > 1)
-                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, candidateLayers[1]);
-            if (candidateLayers.Count > 2)
-                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, candidateLayers[2]);
-            if (candidateLayers.Count > 3)
-                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink4, candidateLayers[3]);
-
-            dialog.CommonButtons = TaskDialogCommonButtons.Cancel;
-            dialog.FooterText = "Tất cả layers: " + string.Join(", ", layers.Take(15));
-
-            var result = dialog.Show();
-
-            switch (result)
+            try
             {
-                case TaskDialogResult.CommandLink1: return candidateLayers.ElementAtOrDefault(0);
-                case TaskDialogResult.CommandLink2: return candidateLayers.ElementAtOrDefault(1);
-                case TaskDialogResult.CommandLink3: return candidateLayers.ElementAtOrDefault(2);
-                case TaskDialogResult.CommandLink4: return candidateLayers.ElementAtOrDefault(3);
-                default: return null;
+                var dialog = new LayerSelectionWindow(layers.OrderBy(l => l).ToList(),
+                    $"Không thể tự động xác định layer từ điểm pick");
+                dialog.Title = "RBC Toolkit - Chọn Layer Dấu X";
+
+                bool? result = dialog.ShowDialog();
+                if (result == true && !string.IsNullOrEmpty(dialog.SelectedLayerResult))
+                    return dialog.SelectedLayerResult;
             }
+            catch (Exception)
+            {
+                // Fallback: TaskDialog khi WPF window lỗi (Add-In Manager runtime issue)
+                var sorted = layers.OrderBy(l => l).Take(4).ToList();
+                TaskDialog td = new TaskDialog("Chọn Layer");
+                td.MainInstruction = "Chọn layer cần vẽ";
+                td.MainContent = $"Tìm thấy {layers.Count} layers.";
+                if (sorted.Count > 0) td.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, sorted[0]);
+                if (sorted.Count > 1) td.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, sorted[1]);
+                if (sorted.Count > 2) td.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, sorted[2]);
+                if (sorted.Count > 3) td.AddCommandLink(TaskDialogCommandLinkId.CommandLink4, sorted[3]);
+                td.CommonButtons = TaskDialogCommonButtons.Cancel;
+                var r = td.Show();
+                switch (r)
+                {
+                    case TaskDialogResult.CommandLink1: return sorted.ElementAtOrDefault(0);
+                    case TaskDialogResult.CommandLink2: return sorted.ElementAtOrDefault(1);
+                    case TaskDialogResult.CommandLink3: return sorted.ElementAtOrDefault(2);
+                    case TaskDialogResult.CommandLink4: return sorted.ElementAtOrDefault(3);
+                }
+            }
+
+            return null;
         }
 
         private Level ShowLevelSelectionDialog(List<Level> levels, Level defaultLevel)

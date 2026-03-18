@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 namespace RBC.UI.Views
 {
     public partial class AttachWallReportView : Window
@@ -6,6 +6,7 @@ namespace RBC.UI.Views
         public AttachWallReportView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

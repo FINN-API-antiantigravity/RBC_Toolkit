@@ -7,6 +7,7 @@ namespace RBC.UI.Views
         public AdvancedSelectionView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

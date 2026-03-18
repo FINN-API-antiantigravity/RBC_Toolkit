@@ -10,6 +10,7 @@ namespace RBC.UI.Views
         public BatchWaterproofingView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

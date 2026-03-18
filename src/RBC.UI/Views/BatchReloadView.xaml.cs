@@ -18,6 +18,7 @@ namespace RBC.UI.Views
         public BatchReloadView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
 
         /// <summary>

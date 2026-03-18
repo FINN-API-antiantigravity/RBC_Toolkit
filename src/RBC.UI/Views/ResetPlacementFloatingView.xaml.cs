@@ -129,6 +129,7 @@ namespace RBC.UI.Views
         public ResetPlacementFloatingView(Action onResetCallback = null)
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
             _onResetCallback = onResetCallback;
 
             // Cho phép kéo thả cửa sổ

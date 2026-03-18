@@ -7,6 +7,7 @@ namespace RBC.UI.Views
         public AutoWallFromCadView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
 
         /// <summary>Kết quả: true = user bấm Pick Hatch & Run</summary>

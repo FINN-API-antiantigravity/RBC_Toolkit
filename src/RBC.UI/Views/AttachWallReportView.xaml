@@ -1,4 +1,4 @@
-﻿<Window x:Class="RBC.UI.Views.AttachWallReportView"
+<Window x:Class="RBC.UI.Views.AttachWallReportView"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="{Binding WindowTitle}" 

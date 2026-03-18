@@ -10,6 +10,7 @@ namespace RBC.UI.Views
         public PickFaceWaterproofingView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

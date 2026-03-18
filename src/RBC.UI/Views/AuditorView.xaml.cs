@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Threading;
 using RBC.UI.ViewModels;
@@ -10,9 +10,10 @@ namespace RBC.UI.Views
         public AuditorView(AuditorViewModel viewModel)
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
             DataContext = viewModel;
 
-            // Khi SelectedResult thay đổi (Locate) → scroll DataGrid tới dòng đó
+            // Khi SelectedResult thay d?i (Locate) ? scroll DataGrid t?i d�ng d�
             viewModel.PropertyChanged += ViewModel_PropertyChanged;
         }
 
@@ -23,13 +24,13 @@ namespace RBC.UI.Views
                 var vm = DataContext as AuditorViewModel;
                 if (vm?.SelectedResult != null)
                 {
-                    // Dispatch để đảm bảo DataGrid đã cập nhật xong
+                    // Dispatch d? d?m b?o DataGrid d� c?p nh?t xong
                     Dispatcher.BeginInvoke(DispatcherPriority.Background, new System.Action(() =>
                     {
                         ReportGrid.ScrollIntoView(vm.SelectedResult);
                         ReportGrid.UpdateLayout();
 
-                        // Focus vào row để highlight xanh giống click thủ công
+                        // Focus v�o row d? highlight xanh gi?ng click th? c�ng
                         int index = ReportGrid.Items.IndexOf(vm.SelectedResult);
                         if (index >= 0)
                         {
@@ -49,6 +50,7 @@ namespace RBC.UI.Views
         public AuditorView()
         {
             InitializeComponent();
+            RbcWindow.ApplyVersion(this);
         }
     }
 }

@@ -1,0 +1,1745 @@
+﻿==========================================
+DEEP THINK: Shaft Merge Crash - Code + Journal
+Captured: 2026-03-18 11:11:38
+==========================================
+
+=== FILE 1: Cmd_ShaftFromCad.cs (FULL SOURCE) ===
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Selection;
+using RBC.Core.Models;
+using RBC.Revit.Services;
+using RBC.UI.ViewModels;
+using RBC.UI.Views;
+
+namespace RBC.Revit.Commands.Structure
+{
+    /// <summary>
+    /// Command tá»± Ä‘á»™ng táº¡o Ä‘Æ°á»ng bao Opening tá»« dáº¥u X trong CAD link
+    /// Workflow 2 bÆ°á»›c:
+    ///   BÆ°á»›c 1: Váº½ láº¡i táº¥t cáº£ nÃ©t tá»« layer CAD (giá»‘ng Cmd_MarkXPositions)
+    ///   BÆ°á»›c 2: Tá»« cÃ¡c nÃ©t Ä‘Ã£ váº½, nháº­n diá»‡n cáº·p dáº¥u X â†’ váº½ Ä‘Æ°á»ng bao rectangle
+    /// </summary>
+    [Transaction(TransactionMode.Manual)]
+    [Regeneration(RegenerationOption.Manual)]
+    public class Cmd_ShaftFromCad : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            Document doc = uidoc.Document;
+            View activeView = doc.ActiveView;
+
+            // Kiá»ƒm tra view pháº£i lÃ  plan view
+            if (!(activeView is ViewPlan))
+            {
+                TaskDialog.Show("Lá»—i", "Vui lÃ²ng má»Ÿ Floor Plan view trÆ°á»›c khi cháº¡y lá»‡nh nÃ y.");
+                return Result.Failed;
+            }
+
+            try
+            {
+                // BÆ°á»›c 0: TÃ¬m táº¥t cáº£ CAD links
+                var cadLinks = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ImportInstance))
+                    .Cast<ImportInstance>()
+                    .Where(i => i.IsLinked)
+                    .ToList();
+
+                if (cadLinks.Count == 0)
+                {
+                    TaskDialog.Show("Shaft tá»« CAD", "KhÃ´ng tÃ¬m tháº¥y file CAD link nÃ o trong dá»± Ã¡n.");
+                    return Result.Cancelled;
+                }
+
+                // BÆ°á»›c 1a: YÃªu cáº§u user pick vÃ o dáº¥u X Ä‘á»ƒ xÃ¡c Ä‘á»‹nh layer
+                TaskDialog.Show("Shaft tá»« CAD",
+                    "Pick vÃ o má»™t nÃ©t cá»§a dáº¥u X trong file CAD.\n\n" +
+                    "Tool sáº½:\n" +
+                    "  1. Váº½ láº¡i Táº¤T Cáº¢ nÃ©t trÃªn layer Ä‘Ã³\n" +
+                    "  2. Nháº­n diá»‡n cáº·p dáº¥u X\n" +
+                    "  3. Váº½ Ä‘Æ°á»ng bao rectangle");
+
+                string selectedLayer = null;
+                string debugClosestLayer = null;
+                double debugClosestDist = double.MaxValue;
+
+                try
+                {
+                    Reference pickedRef = uidoc.Selection.PickObject(
+                        ObjectType.PointOnElement,
+                        new CadLineFilter(doc),
+                        "Pick vÃ o má»™t nÃ©t cá»§a dáº¥u X trong CAD");
+
+                    if (pickedRef != null)
+                    {
+                        selectedLayer = GetLayerFromPick(doc, pickedRef, out debugClosestLayer, out debugClosestDist);
+                    }
+                }
+                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                {
+                    return Result.Cancelled;
+                }
+
+                if (string.IsNullOrEmpty(selectedLayer))
+                {
+                    // Fallback: hiá»ƒn thá»‹ WPF dialog Ä‘áº§y Ä‘á»§ danh sÃ¡ch layers
+                    var allLayers = GetAllLayers(doc, cadLinks);
+                    if (allLayers.Count == 0)
+                    {
+                        TaskDialog.Show("Lá»—i", "KhÃ´ng tÃ¬m tháº¥y layer nÃ o trong file CAD.");
+                        return Result.Cancelled;
+                    }
+
+                    string debugInfo = !string.IsNullOrEmpty(debugClosestLayer)
+                        ? $"Gáº§n nháº¥t: \"{debugClosestLayer}\" ({debugClosestDist * 304.8:F0}mm)"
+                        : null;
+
+                    var layerWindow = new LayerSelectionWindow(allLayers, debugInfo);
+                    if (layerWindow.ShowDialog() == true)
+                        selectedLayer = layerWindow.SelectedLayerResult;
+                }
+
+                if (string.IsNullOrEmpty(selectedLayer))
+                {
+                    return Result.Cancelled;
+                }
+
+                // BÆ°á»›c 1b: TrÃ­ch xuáº¥t Táº¤T Cáº¢ lines tá»« layer
+                var allLines = new List<Line>();
+                foreach (var cadLink in cadLinks)
+                {
+                    var lines = ExtractLinesFromLayer(doc, cadLink, selectedLayer);
+                    allLines.AddRange(lines);
+                }
+
+                if (allLines.Count == 0)
+                {
+                    TaskDialog.Show("Shaft tá»« CAD",
+                        $"KhÃ´ng tÃ¬m tháº¥y Ä‘Æ°á»ng nÃ o trong layer \"{selectedLayer}\".");
+                    return Result.Cancelled;
+                }
+
+                // BÆ°á»›c 1c: Váº½ Táº¤T Cáº¢ lines thÃ nh Detail Lines (giá»‘ng MarkXPositions)
+                int drawnLineCount = 0;
+                int tooShortCount = 0;
+                var drawnLineIds = new List<ElementId>(); // Thu tháº­p IDs Ä‘á»ƒ xÃ³a sau
+
+                using (Transaction trans = new Transaction(doc, $"BÆ°á»›c 1: Váº½ nÃ©t tá»« layer {selectedLayer}"))
+                {
+                    trans.Start();
+
+                    GraphicsStyle lineStyle = GetWideLineStyle(doc);
+
+                    foreach (var line in allLines)
+                    {
+                        try
+                        {
+                            XYZ start = new XYZ(line.GetEndPoint(0).X, line.GetEndPoint(0).Y, 0);
+                            XYZ end = new XYZ(line.GetEndPoint(1).X, line.GetEndPoint(1).Y, 0);
+
+                            if (start.DistanceTo(end) < 0.001)
+                            {
+                                tooShortCount++;
+                                continue;
+                            }
+
+                            Line flatLine = Line.CreateBound(start, end);
+                            DetailCurve detailCurve = doc.Create.NewDetailCurve(activeView, flatLine);
+
+                            if (detailCurve != null)
+                            {
+                                if (lineStyle != null)
+                                    detailCurve.LineStyle = lineStyle;
+                                drawnLineIds.Add(detailCurve.Id);
+                            }
+
+                            drawnLineCount++;
+                        }
+                        catch { }
+                    }
+
+                    trans.Commit();
+                }
+
+                // BÆ°á»›c 2a: Nháº­n diá»‡n cáº·p dáº¥u X â†’ táº¡o rectangles
+                var cadExtractor = new CadOpeningExtractorService(uidoc);
+                var xMarkers = cadExtractor.FindXMarkersWithEndpoints(allLines);
+
+                // Táº¡o rectangles tá»« X markers
+                var individualRects = new List<List<XYZ>>();
+                foreach (var marker in xMarkers)
+                {
+                    var rect = cadExtractor.CreateRectanglePointsFromXMarker(marker);
+                    if (rect != null && rect.Count >= 4)
+                        individualRects.Add(rect);
+                }
+
+                // BÆ°á»›c 2.5: Merge rectangles ká» nhau â†’ polygons (L, U, T)
+                var mergedPolygons = cadExtractor.MergeAdjacentRectangles(individualRects);
+
+                // Hiá»ƒn thá»‹ xÃ¡c nháº­n
+                string mergeInfo = individualRects.Count != mergedPolygons.Count
+                    ? $"â†’ Merge thÃ nh {mergedPolygons.Count} Ä‘Æ°á»ng bao (L/U/T)\n\n"
+                    : "\n";
+
+                var confirmResult = TaskDialog.Show("Shaft tá»« CAD",
+                    $"BÆ°á»›c 1: ÄÃ£ váº½ {drawnLineCount} nÃ©t tá»« layer \"{selectedLayer}\"\n\n" +
+                    $"BÆ°á»›c 2: Nháº­n diá»‡n {xMarkers.Count} dáº¥u X â†’ {individualRects.Count} rectangles\n" +
+                    mergeInfo +
+                    "Tiáº¿n hÃ nh váº½ Ä‘Æ°á»ng bao?",
+                    TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
+
+                if (confirmResult != TaskDialogResult.Yes)
+                    return Result.Succeeded;
+
+                // BÆ°á»›c 2b: Váº½ Ä‘Æ°á»ng bao polygons
+                int polyCount = 0;
+                int errorCount = 0;
+
+                using (Transaction trans = new Transaction(doc, "BÆ°á»›c 2: Váº½ Ä‘Æ°á»ng bao tá»« dáº¥u X"))
+                {
+                    trans.Start();
+
+                    foreach (var polygon in mergedPolygons)
+                    {
+                        try
+                        {
+                            for (int i = 0; i < polygon.Count; i++)
+                            {
+                                int next = (i + 1) % polygon.Count;
+                                XYZ p1 = new XYZ(polygon[i].X, polygon[i].Y, 0);
+                                XYZ p2 = new XYZ(polygon[next].X, polygon[next].Y, 0);
+
+                                if (!p1.IsAlmostEqualTo(p2, 0.001))
+                                {
+                                    Line detailLine = Line.CreateBound(p1, p2);
+                                    var polyDetailCurve = doc.Create.NewDetailCurve(activeView, detailLine);
+                                    if (polyDetailCurve != null)
+                                        drawnLineIds.Add(polyDetailCurve.Id);
+                                }
+                            }
+                            polyCount++;
+                        }
+                        catch
+                        {
+                            errorCount++;
+                        }
+                    }
+
+                    trans.Commit();
+                }
+                // BÆ°á»›c 3: Táº¡o Shaft Opening
+                // Tá»± Ä‘á»™ng láº¥y level tá»« máº·t báº±ng chá»©a file CAD
+                Level selectedLevel = null;
+                if (activeView is ViewPlan viewPlan)
+                    selectedLevel = doc.GetElement(viewPlan.GenLevel.Id) as Level;
+
+                if (selectedLevel == null)
+                {
+                    TaskDialog.Show("Shaft tá»« CAD",
+                        "KhÃ´ng thá»ƒ xÃ¡c Ä‘á»‹nh Level tá»« view hiá»‡n táº¡i.\n" +
+                        "HÃ£y má»Ÿ máº·t báº±ng (Floor Plan) chá»©a file CAD rá»“i cháº¡y láº¡i.");
+                    return Result.Succeeded;
+                }
+
+                // Há»i xÃ¡c nháº­n táº¡o shaft
+                var shaftConfirm = TaskDialog.Show("Shaft tá»« CAD",
+                    $"BÆ°á»›c 1-2 hoÃ n thÃ nh:\n" +
+                    $"  â€¢ {drawnLineCount} nÃ©t, {polyCount} Ä‘Æ°á»ng bao, {xMarkers.Count} dáº¥u X\n\n" +
+                    $"BÆ°á»›c 3: Táº¡o 1 Shaft Opening?\n" +
+                    $"  â€¢ Level: {selectedLevel.Name}\n" +
+                    $"  â€¢ Offset: Â±1000mm\n" +
+                    $"  â€¢ Boundary: {mergedPolygons.Count} loops\n" +
+                    $"  â€¢ Symbolic X: {xMarkers.Count} dáº¥u X",
+                    TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
+
+                if (shaftConfirm != TaskDialogResult.Yes)
+                    return Result.Succeeded;
+
+                const double OFFSET_FEET = 3.28084;
+                int shaftCount = 0;
+                string shaftErrorMsg = "";
+                var allCollectedErrors = new List<ShaftErrorInfo>();
+                var createdShaftIds = new List<ElementId>();
+
+                // BÆ°á»›c 2.5: Snap boundary edges vÃ o Floor edges gáº§n nháº¥t (< 30mm)
+                mergedPolygons = SnapPolygonsToStructuralEdges(doc, mergedPolygons, activeView);
+
+                try
+                {
+                    int skippedLoops = 0;
+                    string stepErrors = "";
+
+                    // === Phase 1: Auto-trim & validate ===
+                    var validPolygons = new List<List<XYZ>>();
+                    for (int pi = 0; pi < mergedPolygons.Count; pi++)
+                    {
+                        var trimmed = TrimToClosedLoop(mergedPolygons[pi]);
+                        if (trimmed != null && trimmed.Count >= 3)
+                        {
+                            var testProfile = BuildCurveArray(trimmed);
+                            if (testProfile.Size >= 3 && IsCurveLoopClosed(testProfile))
+                            {
+                                validPolygons.Add(trimmed);
+                            }
+                            else
+                            {
+                                skippedLoops++;
+                            }
+                        }
+                        else
+                        {
+                            skippedLoops++;
+                        }
+                    }
+
+                    // === BÆ°á»›c 3: Táº¡o individual shafts (AN TOÃ€N, káº¿t thÃºc lá»‡nh sáº¡ch) ===
+                    foreach (var polygon in validPolygons)
+                    {
+                        using (Transaction trans = new Transaction(doc, "Táº¡o Shaft Opening"))
+                        {
+                            trans.Start();
+                            var failOpts = trans.GetFailureHandlingOptions();
+                            var handler = new ShaftFailureHandler();
+                            failOpts.SetFailuresPreprocessor(handler);
+                            trans.SetFailureHandlingOptions(failOpts);
+
+                            try
+                            {
+                                CurveArray profile = BuildCurveArray(polygon);
+                                Opening opening = doc.Create.NewOpening(selectedLevel, selectedLevel, profile);
+                                if (opening != null)
+                                {
+                                    var baseP = opening.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET);
+                                    if (baseP != null && !baseP.IsReadOnly) baseP.Set(-OFFSET_FEET);
+                                    var topP = opening.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET);
+                                    if (topP != null && !topP.IsReadOnly) topP.Set(OFFSET_FEET);
+                                }
+                                trans.Commit();
+                                allCollectedErrors.AddRange(handler.CollectedErrors);
+
+                                if (trans.GetStatus() == TransactionStatus.Committed && opening != null && opening.IsValidObject)
+                                {
+                                    createdShaftIds.Add(opening.Id);
+                                    shaftCount++;
+                                }
+                            }
+                            catch (Exception polyEx)
+                            {
+                                if (trans.HasStarted() && !trans.HasEnded())
+                                    trans.RollBack();
+                                stepErrors += $"Lá»—i: {polyEx.Message}\n";
+                            }
+                        }
+                    }
+
+                    shaftErrorMsg = $"ThÃ nh cÃ´ng: {shaftCount}/{validPolygons.Count}" +
+                        (skippedLoops > 0 ? $" (bá» {skippedLoops} polygon lá»—i)" : "") +
+                        (!string.IsNullOrEmpty(stepErrors) ? $"\n{stepErrors}" : "");
+                }
+                catch (Exception ex)
+                {
+                    shaftErrorMsg = ex.Message;
+                    System.Diagnostics.Debug.WriteLine($"Shaft error: {ex.Message}\n{ex.StackTrace}");
+                }
+
+                // BÆ°á»›c 4: XÃ³a táº¥t cáº£ detail lines Ä‘Ã£ váº½ (chá»‰ Ä‘á»ƒ visualize)
+                if (drawnLineIds.Count > 0)
+                {
+                    using (Transaction cleanupTrans = new Transaction(doc, "XÃ³a detail lines táº¡m"))
+                    {
+                        cleanupTrans.Start();
+                        foreach (var lineId in drawnLineIds)
+                        {
+                            try { doc.Delete(lineId); } catch { }
+                        }
+                        cleanupTrans.Commit();
+                    }
+                }
+
+                // BÃ¡o cÃ¡o káº¿t quáº£
+                TaskDialog.Show("Shaft tá»« CAD",
+                    $"HoÃ n thÃ nh!\n\n" +
+                    $"BÆ°á»›c 1 - Váº½ nÃ©t: {drawnLineCount} lines\n" +
+                    $"BÆ°á»›c 2 - ÄÆ°á»ng bao: {polyCount} polygons\n" +
+                    $"BÆ°á»›c 3 - Shaft: {shaftCount} opening ({shaftErrorMsg})");
+
+                // BÆ°á»›c 5: Hiá»ƒn thá»‹ UI danh sÃ¡ch lá»—i náº¿u cÃ³
+                if (allCollectedErrors.Count > 0)
+                {
+                    // ÄÃ¡nh sá»‘ thá»© tá»±
+                    for (int i = 0; i < allCollectedErrors.Count; i++)
+                        allCollectedErrors[i].Index = i + 1;
+
+                    Action<List<long>> zoomAction = (elementIds) =>
+                    {
+                        try
+                        {
+                            var ids = elementIds
+                                .Select(id => new ElementId(id))
+                                .Where(id => doc.GetElement(id) != null)
+                                .ToList();
+                            if (ids.Count > 0)
+                            {
+                                uidoc.Selection.SetElementIds(ids);
+                                uidoc.ShowElements(ids);
+                            }
+                        }
+                        catch { }
+                    };
+
+                    var errorView = new ShaftErrorView();
+                    var errorVm = new ShaftErrorViewModel(
+                        allCollectedErrors,
+                        zoomAction,
+                        () => errorView.Close());
+                    errorView.DataContext = errorVm;
+                    errorView.Show();
+                }
+
+                // ===============================================================
+                // BÆ°á»›c 6: Há»ŽI USER Gá»˜P SHAFT (hoÃ n toÃ n tÃ¡ch biá»‡t vá»›i BÆ°á»›c 3)
+                // ===============================================================
+                // Táº¡i Ä‘Ã¢y BÆ°á»›c 3 Ä‘Ã£ káº¿t thÃºc hoÃ n toÃ n, táº¥t cáº£ transactions Ä‘Ã£ committed.
+                // Revit á»Ÿ tráº¡ng thÃ¡i á»•n Ä‘á»‹nh. Merge cháº¡y transactions má»›i hoÃ n toÃ n.
+                if (createdShaftIds.Count > 1)
+                {
+                    // Kiá»ƒm tra shafts váº«n valid
+                    var validShaftIds = createdShaftIds
+                        .Where(id => doc.GetElement(id) != null && doc.GetElement(id).IsValidObject)
+                        .ToList();
+
+                    if (validShaftIds.Count > 1)
+                    {
+                        var mergeResult = TaskDialog.Show("Gá»™p Shaft",
+                            $"ÄÃ£ táº¡o {validShaftIds.Count} shaft rá»i.\n\n" +
+                            "Báº¡n cÃ³ muá»‘n gá»™p thÃ nh 1 shaft duy nháº¥t?\n\n" +
+                            "â€¢ Yes = Gá»™p (táº¡o shaft má»›i chá»©a táº¥t cáº£ boundary)\n" +
+                            "â€¢ No = Giá»¯ nguyÃªn cÃ¡c shaft rá»i",
+                            TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
+
+                        if (mergeResult == TaskDialogResult.Yes)
+                        {
+                            MergeShaftOpenings(doc, validShaftIds, selectedLevel);
+                        }
+                    }
+                }
+
+                return Result.Succeeded;
+            }
+            catch (Exception ex)
+            {
+                message = $"Lá»—i: {ex.Message}";
+                TaskDialog.Show("Lá»—i", message);
+                return Result.Failed;
+            }
+        }
+        #region Polygon Helpers
+
+        /// <summary>
+        /// Gá»™p nhiá»u shaft rá»i â†’ 1 shaft duy nháº¥t (cháº¡y transactions hoÃ n toÃ n má»›i)
+        /// PRE-VALIDATE curves trÆ°á»›c khi Commit Ä‘á»ƒ trÃ¡nh crash Revit 2023
+        /// </summary>
+        private void MergeShaftOpenings(Document doc, List<ElementId> shaftIds, Level level)
+        {
+            try
+            {
+                // M1: Láº¥y boundary curves tá»« má»—i shaft (Ä‘Ã£ Ä‘Æ°á»£c Revit validate)
+                var allBoundaries = new List<CurveArray>();
+                foreach (var shaftId in shaftIds)
+                {
+                    var shaft = doc.GetElement(shaftId) as Opening;
+                    if (shaft == null || !shaft.IsValidObject) continue;
+                    var sketch = doc.GetElement(shaft.SketchId) as Sketch;
+                    if (sketch == null) continue;
+
+                    foreach (CurveArray loop in sketch.Profile)
+                    {
+                        if (loop.Size >= 3)
+                            allBoundaries.Add(loop);
+                    }
+                }
+
+                if (allBoundaries.Count < 2)
+                {
+                    TaskDialog.Show("Gá»™p Shaft", "KhÃ´ng Ä‘á»§ boundary Ä‘á»ƒ gá»™p.");
+                    return;
+                }
+
+                // M2: XÃ³a táº¥t cáº£ individual shafts
+                using (Transaction delTrans = new Transaction(doc, "XÃ³a shafts rá»i Ä‘á»ƒ gá»™p"))
+                {
+                    delTrans.Start();
+                    foreach (var id in shaftIds)
+                    {
+                        try { doc.Delete(id); } catch { }
+                    }
+                    delTrans.Commit();
+                }
+
+                // M3: Táº¡o shaft má»›i vá»›i boundary Ä‘áº§u tiÃªn
+                Opening mergedShaft = null;
+                using (Transaction baseTrans = new Transaction(doc, "Táº¡o shaft gá»™p"))
+                {
+                    baseTrans.Start();
+                    var failOpts = baseTrans.GetFailureHandlingOptions();
+                    failOpts.SetFailuresPreprocessor(new ShaftFailureHandler());
+                    baseTrans.SetFailureHandlingOptions(failOpts);
+
+                    mergedShaft = doc.Create.NewOpening(level, level, allBoundaries[0]);
+                    if (mergedShaft != null)
+                    {
+                        var baseP = mergedShaft.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET);
+                        if (baseP != null && !baseP.IsReadOnly) baseP.Set(-3.28084);
+                        var topP = mergedShaft.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET);
+                        if (topP != null && !topP.IsReadOnly) topP.Set(3.28084);
+                    }
+                    baseTrans.Commit();
+                }
+
+                if (mergedShaft == null || !mergedShaft.IsValidObject)
+                {
+                    TaskDialog.Show("Gá»™p Shaft", "KhÃ´ng thá»ƒ táº¡o shaft gá»™p. HÃ£y Undo (Ctrl+Z) Ä‘á»ƒ khÃ´i phá»¥c.");
+                    return;
+                }
+
+                // M4: ThÃªm remaining boundaries â€” PRE-VALIDATE trÆ°á»›c Commit
+                int addedLoops = 1;
+                int failedLoops = 0;
+                var sketchId = mergedShaft.SketchId;
+                var sketch2 = doc.GetElement(sketchId) as Sketch;
+
+                if (sketch2 != null && allBoundaries.Count > 1)
+                {
+                    var sketchPlane = sketch2.SketchPlane;
+                    double sketchZ = sketchPlane.GetPlane().Origin.Z;
+
+                    for (int li = 1; li < allBoundaries.Count; li++)
+                    {
+                        SketchEditScope editScope = null;
+                        bool scopeActive = false;
+                        try
+                        {
+                            editScope = new SketchEditScope(doc, $"ThÃªm boundary {li + 1}");
+                            editScope.Start(sketchId);
+                            scopeActive = true;
+
+                            using (Transaction addTrans = new Transaction(doc, $"Váº½ boundary {li + 1}"))
+                            {
+                                addTrans.Start();
+                                var innerOpts = addTrans.GetFailureHandlingOptions();
+                                innerOpts.SetFailuresPreprocessor(new ShaftFailureHandler());
+                                addTrans.SetFailureHandlingOptions(innerOpts);
+
+                                // Váº½ curves VÃ€ THU THáº¬P endpoints Ä‘á»ƒ validate
+                                var drawnEndpoints = new List<XYZ[]>();
+                                var loopCurves = allBoundaries[li];
+                                
+                                foreach (Curve curve in loopCurves)
+                                {
+                                    XYZ sp = new XYZ(curve.GetEndPoint(0).X, curve.GetEndPoint(0).Y, sketchZ);
+                                    XYZ ep = new XYZ(curve.GetEndPoint(1).X, curve.GetEndPoint(1).Y, sketchZ);
+                                    
+                                    if (sp.IsAlmostEqualTo(ep, 0.001)) continue;
+                                    
+                                    doc.Create.NewModelCurve(Line.CreateBound(sp, ep), sketchPlane);
+                                    drawnEndpoints.Add(new XYZ[] { sp, ep });
+                                }
+
+                                // === PRE-VALIDATE: Kiá»ƒm tra closed loop TRÆ¯á»šC KHI commit ===
+                                bool isValidLoop = ValidateClosedLoop(drawnEndpoints);
+                                
+                                if (!isValidLoop || drawnEndpoints.Count < 3)
+                                {
+                                    // KHÃ”NG COMMIT â†’ RollBack â†’ Cancel editScope â†’ TRÃNH CRASH
+                                    addTrans.RollBack();
+                                    try { editScope.Cancel(); } catch { }
+                                    scopeActive = false;
+                                    failedLoops++;
+                                    continue;
+                                }
+
+                                // Curves valid â†’ Commit an toÃ n
+                                addTrans.Commit();
+                                
+                                if (addTrans.GetStatus() != TransactionStatus.Committed)
+                                {
+                                    // Transaction bá»‹ rollback bá»Ÿi failure handler
+                                    try { editScope.Cancel(); } catch { }
+                                    scopeActive = false;
+                                    failedLoops++;
+                                    continue;
+                                }
+                            }
+
+                            editScope.Commit(new SketchEditCallback());
+                            scopeActive = false;
+                            addedLoops++;
+                        }
+                        catch
+                        {
+                            failedLoops++;
+                            if (scopeActive && editScope != null)
+                                try { editScope.Cancel(); } catch { }
+                            scopeActive = false;
+                        }
+                        finally
+                        {
+                            if (editScope != null)
+                                try { editScope.Dispose(); } catch { }
+                        }
+                    }
+                }
+
+                string resultMsg = $"ÄÃ£ gá»™p {addedLoops}/{allBoundaries.Count} boundary â†’ 1 shaft.";
+                if (failedLoops > 0)
+                    resultMsg += $"\n{failedLoops} boundary lá»—i (bá» qua).";
+                TaskDialog.Show("Gá»™p Shaft - Káº¿t quáº£", resultMsg);
+            }
+            catch (Exception ex)
+            {
+                TaskDialog.Show("Gá»™p Shaft - Lá»—i",
+                    $"Lá»—i khi gá»™p: {ex.Message}\n\nHÃ£y Undo (Ctrl+Z) Ä‘á»ƒ khÃ´i phá»¥c shafts rá»i.");
+            }
+        }
+
+        /// <summary>
+        /// Kiá»ƒm tra danh sÃ¡ch Ä‘oáº¡n tháº³ng cÃ³ táº¡o thÃ nh vÃ²ng kÃ­n hay khÃ´ng.
+        /// Má»—i pháº§n tá»­: [startPoint, endPoint]
+        /// </summary>
+        private bool ValidateClosedLoop(List<XYZ[]> segments)
+        {
+            if (segments == null || segments.Count < 3) return false;
+            
+            const double TOL = 0.01; // ~3mm tolerance
+            
+            // Kiá»ƒm tra endpoint connectivity: end[i] pháº£i gáº§n start[i+1]
+            for (int i = 0; i < segments.Count; i++)
+            {
+                XYZ currentEnd = segments[i][1];
+                XYZ nextStart = segments[(i + 1) % segments.Count][0];
+                
+                if (!currentEnd.IsAlmostEqualTo(nextStart, TOL))
+                {
+                    // Thá»­ chiá»u ngÆ°á»£c (curve bá»‹ Ä‘áº£o)
+                    XYZ nextEnd = segments[(i + 1) % segments.Count][1];
+                    if (!currentEnd.IsAlmostEqualTo(nextEnd, TOL))
+                    {
+                        return false; // Gap > 3mm â†’ khÃ´ng pháº£i closed loop
+                    }
+                }
+            }
+            
+            // Kiá»ƒm tra Ä‘iá»ƒm cuá»‘i ná»‘i vá» Ä‘iá»ƒm Ä‘áº§u
+            XYZ lastEnd = segments[segments.Count - 1][1];
+            XYZ firstStart = segments[0][0];
+            if (!lastEnd.IsAlmostEqualTo(firstStart, TOL))
+            {
+                // Thá»­ chiá»u ngÆ°á»£c
+                XYZ firstEnd = segments[0][1];
+                if (!lastEnd.IsAlmostEqualTo(firstEnd, TOL))
+                    return false;
+            }
+            
+            return true;
+        }
+
+        #endregion
+
+        /// <summary>
+        /// Auto-trim polygon: loáº¡i bá» Ä‘iá»ƒm trÃ¹ng, Ä‘áº£m báº£o closed loop há»£p lá»‡
+        /// </summary>
+        private List<XYZ> TrimToClosedLoop(List<XYZ> polygon)
+        {
+            if (polygon == null || polygon.Count < 3) return null;
+
+            var cleaned = new List<XYZ>();
+            const double TOL = 0.001; // ~0.3mm
+
+            // Loáº¡i bá» Ä‘iá»ƒm trÃ¹ng liÃªn tiáº¿p
+            for (int i = 0; i < polygon.Count; i++)
+            {
+                XYZ current = new XYZ(polygon[i].X, polygon[i].Y, 0);
+                if (cleaned.Count == 0 || !cleaned[cleaned.Count - 1].IsAlmostEqualTo(current, TOL))
+                    cleaned.Add(current);
+            }
+
+            // Loáº¡i bá» Ä‘iá»ƒm cuá»‘i náº¿u trÃ¹ng vá»›i Ä‘iá»ƒm Ä‘áº§u (sáº½ tá»± close khi váº½)
+            if (cleaned.Count > 1 && cleaned[0].IsAlmostEqualTo(cleaned[cleaned.Count - 1], TOL))
+                cleaned.RemoveAt(cleaned.Count - 1);
+
+            // Loáº¡i bá» Ä‘iá»ƒm collinear (3 Ä‘iá»ƒm tháº³ng hÃ ng â†’ bá» Ä‘iá»ƒm giá»¯a)
+            var final = new List<XYZ>();
+            for (int i = 0; i < cleaned.Count; i++)
+            {
+                XYZ prev = cleaned[(i - 1 + cleaned.Count) % cleaned.Count];
+                XYZ curr = cleaned[i];
+                XYZ next = cleaned[(i + 1) % cleaned.Count];
+
+                // Cross product ~= 0 â†’ collinear
+                double cross = (curr.X - prev.X) * (next.Y - prev.Y) - (curr.Y - prev.Y) * (next.X - prev.X);
+                if (Math.Abs(cross) > 1e-6)
+                    final.Add(curr);
+            }
+
+            return final.Count >= 3 ? final : null;
+        }
+
+        /// <summary>
+        /// Táº¡o CurveArray tá»« danh sÃ¡ch Ä‘iá»ƒm polygon (closed loop)
+        /// </summary>
+        private CurveArray BuildCurveArray(List<XYZ> polygon)
+        {
+            CurveArray profile = new CurveArray();
+            for (int i = 0; i < polygon.Count; i++)
+            {
+                int next = (i + 1) % polygon.Count;
+                XYZ p1 = new XYZ(polygon[i].X, polygon[i].Y, 0);
+                XYZ p2 = new XYZ(polygon[next].X, polygon[next].Y, 0);
+                if (!p1.IsAlmostEqualTo(p2, 0.001))
+                    profile.Append(Line.CreateBound(p1, p2));
+            }
+            return profile;
+        }
+
+
+
+
+        /// <summary>
+        /// Kiá»ƒm tra CurveArray cÃ³ táº¡o thÃ nh vÃ²ng kÃ­n (endâ†’start ná»‘i liá»n)
+        /// </summary>
+        private bool IsCurveLoopClosed(CurveArray curves)
+        {
+            if (curves == null || curves.Size < 3) return false;
+
+            const double TOL = 0.01; // ~3mm tolerance
+
+            // Kiá»ƒm tra má»—i curve ná»‘i Ä‘áº§u-Ä‘uÃ´i vá»›i curve tiáº¿p theo
+            for (int i = 0; i < curves.Size; i++)
+            {
+                int next = (i + 1) % curves.Size;
+                XYZ endPoint = curves.get_Item(i).GetEndPoint(1);
+                XYZ startPoint = curves.get_Item(next).GetEndPoint(0);
+
+                if (!endPoint.IsAlmostEqualTo(startPoint, TOL))
+                    return false;
+            }
+
+            // Kiá»ƒm tra Ä‘iá»ƒm cuá»‘i cÃ¹ng ná»‘i vá» Ä‘iá»ƒm Ä‘áº§u tiÃªn
+            XYZ lastEnd = curves.get_Item(curves.Size - 1).GetEndPoint(1);
+            XYZ firstStart = curves.get_Item(0).GetEndPoint(0);
+            return lastEnd.IsAlmostEqualTo(firstStart, TOL);
+        }
+
+        #region Layer Detection (logic tá»« Cmd_MarkXPositions)
+
+        private string GetLayerFromPick(Document doc, Reference pickedRef,
+            out string debugClosestLayer, out double debugClosestDist)
+        {
+            debugClosestLayer = null;
+            debugClosestDist = double.MaxValue;
+
+            try
+            {
+                Element element = doc.GetElement(pickedRef.ElementId);
+                if (!(element is ImportInstance importInstance)) return null;
+
+                XYZ pickedPoint = pickedRef.GlobalPoint;
+                if (pickedPoint == null) return null;
+
+                // Thá»­ nhiá»u options Ä‘á»ƒ cover nested blocks
+                var optionsList = new List<Options>
+                {
+                    new Options { ComputeReferences = true, IncludeNonVisibleObjects = false },
+                    new Options { ComputeReferences = true, IncludeNonVisibleObjects = true },
+                    new Options { ComputeReferences = false, IncludeNonVisibleObjects = true }
+                };
+
+                double minDistance = double.MaxValue;
+                string closestLayer = null;
+
+                foreach (var opt in optionsList)
+                {
+                    try
+                    {
+                        var geoElement = importInstance.get_Geometry(opt);
+                        if (geoElement == null) continue;
+
+                        ProcessGeometryForLayer(doc, geoElement, importInstance.GetTransform(),
+                            pickedPoint, ref minDistance, ref closestLayer);
+                    }
+                    catch { }
+                }
+
+                debugClosestLayer = closestLayer;
+                debugClosestDist = minDistance;
+
+                // TÄƒng tolerance tá»« 3.0 â†’ 10.0 feet (~3m) Ä‘á»ƒ cháº¥p nháº­n pick xa hÆ¡n
+                if (minDistance < 10.0 && !string.IsNullOrEmpty(closestLayer))
+                    return closestLayer;
+            }
+            catch { }
+
+            return null;
+        }
+
+        private void ProcessGeometryForLayer(Document doc, GeometryElement geoElement, Transform transform,
+            XYZ pickedPoint, ref double minDistance, ref string closestLayer)
+        {
+            foreach (GeometryObject geoObj in geoElement)
+            {
+                if (geoObj is GeometryInstance geoInst)
+                {
+                    Transform nestedTransform = transform.Multiply(geoInst.Transform);
+                    var symbolGeo = geoInst.GetSymbolGeometry();
+                    if (symbolGeo != null)
+                        ProcessGeometryForLayer(doc, symbolGeo, nestedTransform, pickedPoint, ref minDistance, ref closestLayer);
+                }
+                else
+                {
+                    string layerName = GetLayerNameFromGeo(doc, geoObj);
+                    if (string.IsNullOrEmpty(layerName) || layerName.StartsWith("Defpoints")) continue;
+
+                    double dist = GetDistanceToGeometry(geoObj, transform, pickedPoint);
+                    if (dist < minDistance)
+                    {
+                        minDistance = dist;
+                        closestLayer = layerName;
+                    }
+                }
+            }
+        }
+
+        private double GetDistanceToGeometry(GeometryObject obj, Transform transform, XYZ point)
+        {
+            try
+            {
+                if (obj is Line line)
+                {
+                    XYZ start = transform.OfPoint(line.GetEndPoint(0));
+                    XYZ end = transform.OfPoint(line.GetEndPoint(1));
+                    return DistancePointToSegment(point, start, end);
+                }
+                else if (obj is PolyLine polyline)
+                {
+                    var coords = polyline.GetCoordinates();
+                    double minDist = double.MaxValue;
+                    for (int i = 0; i < coords.Count - 1; i++)
+                    {
+                        XYZ start = transform.OfPoint(coords[i]);
+                        XYZ end = transform.OfPoint(coords[i + 1]);
+                        double dist = DistancePointToSegment(point, start, end);
+                        if (dist < minDist) minDist = dist;
+                    }
+                    return minDist;
+                }
+                else if (obj is Curve curve)
+                {
+                    XYZ start = transform.OfPoint(curve.GetEndPoint(0));
+                    XYZ end = transform.OfPoint(curve.GetEndPoint(1));
+                    return DistancePointToSegment(point, start, end);
+                }
+            }
+            catch { }
+            return double.MaxValue;
+        }
+
+        private double DistancePointToSegment(XYZ point, XYZ start, XYZ end)
+        {
+            XYZ v = end - start;
+            XYZ w = point - start;
+            double c1 = w.DotProduct(v);
+            if (c1 <= 0) return point.DistanceTo(start);
+            double c2 = v.DotProduct(v);
+            if (c2 <= c1) return point.DistanceTo(end);
+            double b = c1 / c2;
+            XYZ pb = start + b * v;
+            return point.DistanceTo(pb);
+        }
+
+        #endregion
+
+        #region Extract from CAD (logic tá»« Cmd_MarkXPositions)
+
+        private List<Line> ExtractLinesFromLayer(Document doc, ImportInstance instance, string targetLayer)
+        {
+            var lines = new List<Line>();
+            Transform transform = instance.GetTransform();
+            string targetLayerLower = targetLayer.ToLower();
+
+            var optionsList = new List<Options>
+            {
+                new Options { ComputeReferences = false, IncludeNonVisibleObjects = false },
+                new Options { ComputeReferences = false, IncludeNonVisibleObjects = true },
+                new Options { ComputeReferences = true, IncludeNonVisibleObjects = true }
+            };
+
+            foreach (var opt in optionsList)
+            {
+                try
+                {
+                    GeometryElement geoElement = instance.get_Geometry(opt);
+                    if (geoElement == null) continue;
+                    ProcessGeometryForLines(doc, geoElement, transform, targetLayerLower, lines);
+                }
+                catch { }
+            }
+
+            return lines;
+        }
+
+        private void ProcessGeometryForLines(Document doc, GeometryElement geoElement, Transform transform,
+            string targetLayerLower, List<Line> lines)
+        {
+            foreach (GeometryObject geoObj in geoElement)
+            {
+                try
+                {
+                    if (geoObj is GeometryInstance geoInst)
+                    {
+                        // Láº¥y tá»« SymbolGeometry vá»›i composed transform
+                        Transform nestedTransform = transform.Multiply(geoInst.Transform);
+                        var symbolGeo = geoInst.GetSymbolGeometry();
+                        if (symbolGeo != null)
+                            ProcessGeometryForLines(doc, symbolGeo, nestedTransform, targetLayerLower, lines);
+
+                        // CÅ¨NG láº¥y tá»« InstanceGeometry (Ä‘Ã£ cÃ³ transform built-in)
+                        var instanceGeo = geoInst.GetInstanceGeometry();
+                        if (instanceGeo != null)
+                            ProcessGeometryForLines(doc, instanceGeo, Transform.Identity, targetLayerLower, lines);
+                    }
+                    else
+                    {
+                        string layerName = GetLayerNameFromGeo(doc, geoObj);
+                        if (string.IsNullOrEmpty(layerName)) continue;
+
+                        string layerLower = layerName.ToLower();
+                        bool isMatch = layerLower.Equals(targetLayerLower) ||
+                                       layerLower.Contains(targetLayerLower) ||
+                                       targetLayerLower.Contains(layerLower);
+                        if (!isMatch) continue;
+
+                        if (geoObj is Line line)
+                        {
+                            XYZ start = transform.OfPoint(line.GetEndPoint(0));
+                            XYZ end = transform.OfPoint(line.GetEndPoint(1));
+                            if (!start.IsAlmostEqualTo(end, 0.001))
+                                lines.Add(Line.CreateBound(start, end));
+                        }
+                        else if (geoObj is PolyLine polyline)
+                        {
+                            var coords = polyline.GetCoordinates();
+                            for (int i = 0; i < coords.Count - 1; i++)
+                            {
+                                XYZ start = transform.OfPoint(coords[i]);
+                                XYZ end = transform.OfPoint(coords[i + 1]);
+                                if (!start.IsAlmostEqualTo(end, 0.001))
+                                    lines.Add(Line.CreateBound(start, end));
+                            }
+                        }
+                        else if (geoObj is Curve curve)
+                        {
+                            XYZ start = transform.OfPoint(curve.GetEndPoint(0));
+                            XYZ end = transform.OfPoint(curve.GetEndPoint(1));
+                            if (!start.IsAlmostEqualTo(end, 0.001))
+                                lines.Add(Line.CreateBound(start, end));
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        #endregion
+
+        #region Helpers
+
+        private string GetLayerNameFromGeo(Document doc, GeometryObject geoObj)
+        {
+            try
+            {
+                if (geoObj.GraphicsStyleId != ElementId.InvalidElementId)
+                {
+                    GraphicsStyle style = doc.GetElement(geoObj.GraphicsStyleId) as GraphicsStyle;
+                    return style?.GraphicsStyleCategory?.Name;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private GraphicsStyle GetWideLineStyle(Document doc)
+        {
+            var categories = doc.Settings.Categories;
+            Category linesCat = categories.get_Item(BuiltInCategory.OST_Lines);
+            if (linesCat == null) return null;
+
+            foreach (Category subCat in linesCat.SubCategories)
+            {
+                if (subCat.Name == "Wide Lines" || subCat.Name.Contains("Wide"))
+                    return subCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+            }
+            foreach (Category subCat in linesCat.SubCategories)
+            {
+                if (subCat.Name.Contains("Medium"))
+                    return subCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+            }
+            return linesCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+        }
+
+        private List<string> GetAllLayers(Document doc, List<ImportInstance> cadLinks)
+        {
+            var layers = new HashSet<string>();
+            foreach (var instance in cadLinks)
+            {
+                try
+                {
+                    Options opt = new Options();
+                    var geoElement = instance.get_Geometry(opt);
+                    if (geoElement == null) continue;
+                    CollectLayersRecursive(doc, geoElement, layers);
+                }
+                catch { }
+            }
+
+            return layers
+                .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith("Defpoints"))
+                .OrderBy(l => l)
+                .ToList();
+        }
+
+        private void CollectLayersRecursive(Document doc, GeometryElement geoElement, HashSet<string> layers)
+        {
+            foreach (GeometryObject geoObj in geoElement)
+            {
+                if (geoObj is GeometryInstance geoInst)
+                {
+                    var symbolGeo = geoInst.GetSymbolGeometry();
+                    if (symbolGeo != null)
+                        CollectLayersRecursive(doc, symbolGeo, layers);
+                }
+                else
+                {
+                    string layer = GetLayerNameFromGeo(doc, geoObj);
+                    if (!string.IsNullOrEmpty(layer))
+                        layers.Add(layer);
+                }
+            }
+        }
+
+        // ShowLayerDialog Ä‘Ã£ Ä‘Æ°á»£c thay tháº¿ báº±ng LayerSelectionWindow (WPF)
+        // Xem logic gá»i má»›i á»Ÿ pháº§n fallback phÃ­a trÃªn (dÃ²ng ~90)
+
+        private Level ShowLevelSelectionDialog(List<Level> levels, Level defaultLevel)
+        {
+            if (levels.Count == 0) return null;
+
+            // Æ¯u tiÃªn hiá»ƒn thá»‹ level máº·c Ä‘á»‹nh Ä‘áº§u tiÃªn
+            var sortedLevels = new List<Level>(levels);
+            if (defaultLevel != null && sortedLevels.Contains(defaultLevel))
+            {
+                sortedLevels.Remove(defaultLevel);
+                sortedLevels.Insert(0, defaultLevel);
+            }
+
+            // Chá»‰ hiá»ƒn thá»‹ max 4 levels (giá»›i háº¡n TaskDialog)
+            var displayLevels = sortedLevels.Take(4).ToList();
+
+            TaskDialog dialog = new TaskDialog("Chá»n Level cho Shaft");
+            dialog.MainInstruction = "Chá»n Level Ä‘á»ƒ táº¡o Shaft Opening";
+            dialog.MainContent = "Shaft sáº½ Ä‘Æ°á»£c táº¡o táº¡i level Ä‘Ã£ chá»n vá»›i offset Â±1000mm";
+
+            for (int i = 0; i < displayLevels.Count; i++)
+            {
+                var lv = displayLevels[i];
+                string suffix = (lv == defaultLevel) ? " â† máº·c Ä‘á»‹nh" : "";
+                string text = $"{lv.Name} (Elev: {lv.ProjectElevation * 304.8:F0}mm){suffix}";
+
+                switch (i)
+                {
+                    case 0: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, text); break;
+                    case 1: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, text); break;
+                    case 2: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, text); break;
+                    case 3: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink4, text); break;
+                }
+            }
+
+            dialog.CommonButtons = TaskDialogCommonButtons.Cancel;
+
+            var result = dialog.Show();
+            switch (result)
+            {
+                case TaskDialogResult.CommandLink1: return displayLevels.ElementAtOrDefault(0);
+                case TaskDialogResult.CommandLink2: return displayLevels.ElementAtOrDefault(1);
+                case TaskDialogResult.CommandLink3: return displayLevels.ElementAtOrDefault(2);
+                case TaskDialogResult.CommandLink4: return displayLevels.ElementAtOrDefault(3);
+                default: return null;
+            }
+        }
+
+        /// <summary>
+        /// Ray casting algorithm Ä‘á»ƒ kiá»ƒm tra Ä‘iá»ƒm cÃ³ náº±m trong polygon
+        /// </summary>
+        private bool IsPointInPolygon(XYZ point, List<XYZ> polygon)
+        {
+            bool inside = false;
+            int n = polygon.Count;
+            for (int i = 0, j = n - 1; i < n; j = i++)
+            {
+                double xi = polygon[i].X, yi = polygon[i].Y;
+                double xj = polygon[j].X, yj = polygon[j].Y;
+
+                if (((yi > point.Y) != (yj > point.Y)) &&
+                    (point.X < (xj - xi) * (point.Y - yi) / (yj - yi) + xi))
+                {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        /// <summary>
+        /// Snap polygon vertices vÃ o edges cá»§a cÃ¡c Ä‘á»‘i tÆ°á»£ng káº¿t cáº¥u (SÃ n, Dáº§m, Cá»™t, VÃ¡ch)
+        /// Tá»‘i Æ°u: Lá»c giao cáº¯t BBox cá»±c nhanh trÆ°á»›c khi láº¥y Geometry Ä‘á»ƒ háº¿t lag
+        /// </summary>
+        private List<List<XYZ>> SnapPolygonsToStructuralEdges(
+            Document doc, List<List<XYZ>> polygons, View activeView)
+        {
+            const double SNAP_TOLERANCE = 30.0 / 304.8; // 30mm
+            var snappedPolygons = new List<List<XYZ>>(polygons.Count);
+
+            try
+            {
+                var multiFilter = new ElementMulticategoryFilter(new[] {
+                    BuiltInCategory.OST_Floors,
+                    BuiltInCategory.OST_Walls,
+                    BuiltInCategory.OST_StructuralColumns,
+                    BuiltInCategory.OST_StructuralFraming
+                });
+
+                var activeElements = new FilteredElementCollector(doc, activeView.Id)
+                    .WherePasses(multiFilter)
+                    .WhereElementIsNotElementType()
+                    .ToList();
+
+                var elementBBoxes = new Dictionary<Element, BoundingBoxXYZ>();
+                foreach (var e in activeElements)
+                {
+                    try {
+                        var bb = e.get_BoundingBox(activeView);
+                        if (bb != null) elementBBoxes[e] = bb;
+                    } catch { }
+                }
+
+                var options = new Options
+                {
+                    ComputeReferences = false,
+                    IncludeNonVisibleObjects = false,
+                    View = activeView
+                };
+
+                foreach (var polygon in polygons)
+                {
+                    // TÃ­nh BBox cá»¥c bá»™ cho poly nÃ y
+                    double minX = double.MaxValue, minY = double.MaxValue;
+                    double maxX = double.MinValue, maxY = double.MinValue;
+                    foreach (var pt in polygon)
+                    {
+                        if (pt.X < minX) minX = pt.X; if (pt.Y < minY) minY = pt.Y;
+                        if (pt.X > maxX) maxX = pt.X; if (pt.Y > maxY) maxY = pt.Y;
+                    }
+                    minX -= SNAP_TOLERANCE; minY -= SNAP_TOLERANCE;
+                    maxX += SNAP_TOLERANCE; maxY += SNAP_TOLERANCE;
+
+                    var localEdges = new List<Tuple<XYZ, XYZ>>();
+
+                    foreach (var kvp in elementBBoxes)
+                    {
+                        var bb = kvp.Value;
+                        if (bb.Max.X < minX || bb.Min.X > maxX || bb.Max.Y < minY || bb.Min.Y > maxY)
+                            continue; // Bá» qua náº¿u hoÃ n toÃ n khÃ´ng cháº¡m nhau (tiáº¿t kiá»‡m get_Geometry)
+
+                        try {
+                            var geom = kvp.Key.get_Geometry(options);
+                            if (geom != null) ExtractEdgesFromGeometry(geom, localEdges);
+                        } catch { }
+                    }
+
+                    if (localEdges.Count == 0)
+                    {
+                        snappedPolygons.Add(new List<XYZ>(polygon));
+                        continue;
+                    }
+
+                    var snappedPoly = new List<XYZ>();
+                    foreach (var vertex in polygon)
+                    {
+                        XYZ snappedVertex = vertex;
+                        double minDist = SNAP_TOLERANCE;
+
+                        foreach (var edge in localEdges)
+                        {
+                            XYZ projected = ProjectPointOnLine(vertex, edge.Item1, edge.Item2);
+                            if (projected == null) continue;
+
+                            double dist = Math.Sqrt(Math.Pow(vertex.X - projected.X, 2) + Math.Pow(vertex.Y - projected.Y, 2));
+                            if (dist < minDist)
+                            {
+                                minDist = dist;
+                                snappedVertex = new XYZ(projected.X, projected.Y, vertex.Z);
+                            }
+                        }
+                        snappedPoly.Add(snappedVertex);
+                    }
+                    snappedPolygons.Add(snappedPoly);
+                }
+            }
+            catch
+            {
+                return polygons;
+            }
+
+            return snappedPolygons;
+        }
+
+        private void ExtractEdgesFromGeometry(GeometryElement geomElem, List<Tuple<XYZ, XYZ>> edges)
+        {
+            foreach (var geomObj in geomElem)
+            {
+                if (geomObj is Solid solid && solid.Faces.Size > 0)
+                {
+                    foreach (Edge edge in solid.Edges)
+                    {
+                        var curve = edge.AsCurve();
+                        if (curve is Line line)
+                        {
+                            var p1 = line.GetEndPoint(0);
+                            var p2 = line.GetEndPoint(1);
+                            // Chá»‰ láº¥y cÃ¡c cáº¡nh náº±m ngang
+                            if (Math.Abs(p1.Z - p2.Z) < 1e-4)
+                            {
+                                edges.Add(Tuple.Create(new XYZ(p1.X, p1.Y, 0), new XYZ(p2.X, p2.Y, 0)));
+                            }
+                        }
+                    }
+                }
+                else if (geomObj is GeometryInstance geomInst)
+                {
+                    var instGeom = geomInst.GetInstanceGeometry();
+                    if (instGeom != null)
+                        ExtractEdgesFromGeometry(instGeom, edges);
+                }
+            }
+        }
+        /// <summary>
+        /// Project Ä‘iá»ƒm lÃªn Ä‘oáº¡n tháº³ng AB (2D, giá»¯ Z)
+        /// Tráº£ vá» null náº¿u projection náº±m ngoÃ i Ä‘oáº¡n AB
+        /// </summary>
+        private XYZ ProjectPointOnLine(XYZ point, XYZ a, XYZ b)
+        {
+            // TÃ­nh vector AB (2D)
+            double abX = b.X - a.X;
+            double abY = b.Y - a.Y;
+            double abLenSq = abX * abX + abY * abY;
+
+            if (abLenSq < 1e-10) return null;
+
+            // TÃ­nh t parameter
+            double apX = point.X - a.X;
+            double apY = point.Y - a.Y;
+            double t = (apX * abX + apY * abY) / abLenSq;
+
+            // Má»Ÿ rá»™ng 1% Ä‘á»ƒ cover trÆ°á»ng há»£p vertex náº±m gáº§n Ä‘áº§u/cuá»‘i edge
+            if (t < -0.01 || t > 1.01) return null;
+
+            // Clamp t vÃ o [0, 1]
+            t = Math.Max(0, Math.Min(1, t));
+
+            return new XYZ(a.X + t * abX, a.Y + t * abY, point.Z);
+        }
+
+        #endregion
+    }
+
+    /// <summary>
+    /// Selection filter cho CAD elements
+    /// </summary>
+    public class CadLineFilter : ISelectionFilter
+    {
+        private readonly Document _doc;
+
+        public CadLineFilter(Document doc)
+        {
+            _doc = doc;
+        }
+
+        public bool AllowElement(Element elem)
+        {
+            return elem is ImportInstance;
+        }
+
+        public bool AllowReference(Reference reference, XYZ position)
+        {
+            Element elem = _doc.GetElement(reference.ElementId);
+            return elem is ImportInstance;
+        }
+    }
+
+    /// <summary>
+    /// Callback cho SketchEditScope.Commit
+    /// Há»§y ngay náº¿u cÃ³ Error Ä‘á»ƒ trÃ¡nh crash, Ä‘á»“ng thá»i thu tháº­p thÃ´ng tin lá»—i
+    /// </summary>
+    public class SketchEditCallback : IFailuresPreprocessor
+    {
+        public List<ShaftErrorInfo> CollectedErrors { get; } = new List<ShaftErrorInfo>();
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+        {
+            var failures = failuresAccessor.GetFailureMessages();
+            if (failures.Count == 0) return FailureProcessingResult.Continue;
+
+            bool hasErrors = false;
+            foreach (var failure in failures)
+            {
+                if (failure.GetSeverity() == FailureSeverity.Error)
+                {
+                    hasErrors = true;
+                    var errorInfo = new ShaftErrorInfo
+                    {
+                        ErrorMessage = failure.GetDescriptionText(),
+                        FailingElementIds = failure.GetFailingElementIds()
+                            .Select(id => (long)id.IntegerValue).ToList(),
+                        ElementInfo = string.Join(", ", failure.GetFailingElementIds()
+                            .Select(id => $"id {id.IntegerValue}"))
+                    };
+                    CollectedErrors.Add(errorInfo);
+                }
+                else if (failure.GetSeverity() == FailureSeverity.Warning)
+                {
+                    failuresAccessor.DeleteWarning(failure);
+                }
+            }
+
+            // QUAN TRá»ŒNG: KHÃ”NG BAO GIá»œ tráº£ ProceedWithCommit
+            // Revit 2023 crash náº¿u ProceedWithCommit trÃªn transaction Ä‘ang abort
+            return hasErrors
+                ? FailureProcessingResult.ProceedWithRollBack
+                : FailureProcessingResult.Continue;
+        }
+    }
+
+    /// <summary>
+    /// Failure handler cho shaft creation - bypass "Can't make cut-out" warnings
+    /// Há»§y ngay láº­p tá»©c náº¿u lá»—i Error thá»±c táº¿ xáº£y ra, thu tháº­p thÃ´ng tin lá»—i
+    /// </summary>
+    public class ShaftFailureHandler : IFailuresPreprocessor
+    {
+        public List<ShaftErrorInfo> CollectedErrors { get; } = new List<ShaftErrorInfo>();
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+        {
+            var failures = failuresAccessor.GetFailureMessages();
+            if (failures.Count == 0) return FailureProcessingResult.Continue;
+
+            bool hasErrors = false;
+            foreach (var failure in failures)
+            {
+                if (failure.GetSeverity() == FailureSeverity.Error)
+                {
+                    hasErrors = true;
+                    var errorInfo = new ShaftErrorInfo
+                    {
+                        ErrorMessage = failure.GetDescriptionText(),
+                        FailingElementIds = failure.GetFailingElementIds()
+                            .Select(id => (long)id.IntegerValue).ToList(),
+                        ElementInfo = string.Join(", ", failure.GetFailingElementIds()
+                            .Select(id => $"id {id.IntegerValue}"))
+                    };
+                    CollectedErrors.Add(errorInfo);
+                }
+                else if (failure.GetSeverity() == FailureSeverity.Warning)
+                {
+                    failuresAccessor.DeleteWarning(failure);
+                }
+            }
+
+            // QUAN TRá»ŒNG: KHÃ”NG BAO GIá»œ tráº£ ProceedWithCommit
+            return hasErrors
+                ? FailureProcessingResult.ProceedWithRollBack
+                : FailureProcessingResult.Continue;
+        }
+    }
+}
+
+
+=== FILE 2: CadOpeningExtractorService.cs (X Marker Detection, lines 400-640) ===
+
+                }
+            }
+
+            // Fallback: dÃ¹ng trung Ä‘iá»ƒm
+            if (markers.Count == 0 && lines.Count > 0)
+            {
+                var centers = lines.Select(l => (l.GetEndPoint(0) + l.GetEndPoint(1)) / 2.0).ToList();
+                var centerGroups = GroupPointsByProximity(centers, 1.0);
+                foreach (var group in centerGroups)
+                {
+                    if (group.Count >= 2)
+                    {
+                        XYZ avg = new XYZ(group.Average(p => p.X), group.Average(p => p.Y), group.Average(p => p.Z));
+                        markers.Add(avg);
+                    }
+                }
+            }
+
+            return markers;
+        }
+
+        /// <summary>
+        /// TÃ¬m X markers VÃ€ tráº£ vá» thÃ´ng tin Ä‘áº§y Ä‘á»§: center + 4 endpoints + 2 lines
+        /// Validation: giao nhau gáº§n tÃ¢m, chiá»u dÃ i gáº§n báº±ng, gÃ³c Ä‘á»‘i Ä‘á»‰nh há»£p lá»‡
+        /// </summary>
+        public int DebugUniqueLineCount { get; private set; }
+        public int DebugGroupCount { get; private set; }
+        public List<string> DebugRejections { get; private set; } = new List<string>();
+
+        public List<XMarkerInfo> FindXMarkersWithEndpoints(List<Line> lines)
+        {
+            var markers = new List<XMarkerInfo>();
+            DebugRejections.Clear();
+            
+            // Khá»­ duplicate lines (cÃ¹ng start+end hoáº·c ngÆ°á»£c láº¡i)
+            var uniqueLines = DeduplicateLines(lines);
+            DebugUniqueLineCount = uniqueLines.Count;
+
+            var lineGroups = GroupLinesByProximity(uniqueLines, 5.0); // ~150cm â€” má»Ÿ rá»™ng Ä‘á»ƒ báº¯t dáº¥u X lá»›n
+            DebugGroupCount = lineGroups.Count;
+
+            foreach (var group in lineGroups)
+            {
+                if (group.Count >= 2)
+                {
+                    // TÃ¬m cáº·p lines tá»‘t nháº¥t trong group (best match)
+                    XMarkerInfo bestMarker = null;
+                    double bestScore = double.MaxValue;
+
+                    for (int i = 0; i < group.Count - 1 && markers.Count < 500; i++)
+                    {
+                        for (int j = i + 1; j < group.Count && markers.Count < 500; j++)
+                        {
+                            var result = ValidateXMarkerPair(group[i], group[j]);
+                            if (result != null)
+                            {
+                                // Score = tá»•ng há»£p cÃ¡c chá»‰ sá»‘ (cÃ ng nhá» cÃ ng tá»‘t)
+                                double lengthRatio = Math.Min(group[i].Length, group[j].Length) / 
+                                                    Math.Max(group[i].Length, group[j].Length);
+                                double score = (1.0 - lengthRatio) + 
+                                              Math.Abs(result.T - 0.5) + 
+                                              Math.Abs(result.S - 0.5);
+
+                                if (score < bestScore)
+                                {
+                                    bestScore = score;
+                                    var endpoints = new List<XYZ>
+                                    {
+                                        group[i].GetEndPoint(0),
+                                        group[i].GetEndPoint(1),
+                                        group[j].GetEndPoint(0),
+                                        group[j].GetEndPoint(1)
+                                    };
+
+                                    bestMarker = new XMarkerInfo
+                                    {
+                                        Center = result.Intersection,
+                                        Endpoints = endpoints,
+                                        Line1 = group[i],
+                                        Line2 = group[j]
+                                    };
+                                }
+                            }
+                        }
+                    }
+
+                    if (bestMarker != null)
+                    {
+                        bool isDuplicate = markers.Any(m => m.Center.DistanceTo(bestMarker.Center) < X_MARKER_TOLERANCE * 3);
+                        if (!isDuplicate)
+                        {
+                            markers.Add(bestMarker);
+                        }
+                    }
+                }
+            }
+
+            return markers;
+        }
+
+        /// <summary>
+        /// Kiá»ƒm tra 2 lines cÃ³ táº¡o thÃ nh dáº¥u X há»£p lá»‡ khÃ´ng
+        /// Äiá»u kiá»‡n: giao nhau gáº§n tÃ¢m + chiá»u dÃ i gáº§n báº±ng + gÃ³c há»£p lá»‡
+        /// </summary>
+        private XIntersectionResult ValidateXMarkerPair(Line line1, Line line2)
+        {
+            XYZ p1 = line1.GetEndPoint(0);
+            XYZ p2 = line1.GetEndPoint(1);
+            XYZ p3 = line2.GetEndPoint(0);
+            XYZ p4 = line2.GetEndPoint(1);
+
+            double d1x = p2.X - p1.X;
+            double d1y = p2.Y - p1.Y;
+            double d2x = p4.X - p3.X;
+            double d2y = p4.Y - p3.Y;
+
+            // === Kiá»ƒm tra 1: KhÃ´ng song song ===
+            double cross = d1x * d2y - d1y * d2x;
+            if (Math.Abs(cross) < 1e-10)
+            {
+                DebugRejections.Add($"PARALLEL: L={line1.Length * 304.8:F0}mm + L={line2.Length * 304.8:F0}mm");
+                return null;
+            }
+
+            // === TÃ­nh giao Ä‘iá»ƒm ===
+            double t = ((p3.X - p1.X) * d2y - (p3.Y - p1.Y) * d2x) / cross;
+            double s = ((p3.X - p1.X) * d1y - (p3.Y - p1.Y) * d1x) / cross;
+
+            // === Kiá»ƒm tra 2: Giao Ä‘iá»ƒm náº±m TRONG cáº£ 2 lines ===
+            // t,s âˆˆ [0.15, 0.85]
+            if (t < 0.10 || t > 0.90 || s < 0.10 || s > 0.90)
+            {
+                DebugRejections.Add($"POSITION: t={t:F2}, s={s:F2}  L={line1.Length * 304.8:F0}+{line2.Length * 304.8:F0}mm");
+                return null;
+            }
+
+            // === Kiá»ƒm tra 3: Chiá»u dÃ i gáº§n báº±ng nhau (ratio >= 0.5) ===
+            double len1 = line1.Length;
+            double len2 = line2.Length;
+            double lengthRatio = Math.Min(len1, len2) / Math.Max(len1, len2);
+            if (lengthRatio < 0.5)
+            {
+                DebugRejections.Add($"LENGTH: ratio={lengthRatio:F2}  L={len1 * 304.8:F0}+{len2 * 304.8:F0}mm");
+                return null;
+            }
+
+            // === Kiá»ƒm tra 4: GÃ³c giao nhau há»£p lá»‡ (20Â° - 160Â°) ===
+            XYZ dir1 = new XYZ(d1x, d1y, 0).Normalize();
+            XYZ dir2 = new XYZ(d2x, d2y, 0).Normalize();
+            double dotProduct = Math.Abs(dir1.DotProduct(dir2));
+            double angleDeg = Math.Acos(Math.Min(1.0, dotProduct)) * 180.0 / Math.PI;
+            
+            // GÃ³c giá»¯a 2 nÃ©t: pháº£i náº±m trong [5Â°, 87Â°]
+            if (angleDeg < 5 || angleDeg > 87)
+            {
+                DebugRejections.Add($"ANGLE: {angleDeg:F1}Â°  L={len1 * 304.8:F0}+{len2 * 304.8:F0}mm");
+                return null;
+            }
+
+            // === Kiá»ƒm tra 5: 4 Ä‘áº§u mÃºt pháº£i cÃ¢n Ä‘á»‘i (symmetry) ===
+            // Khoáº£ng cÃ¡ch tá»« má»—i endpoint Ä‘áº¿n giao Ä‘iá»ƒm pháº£i gáº§n nhau
+            double ix = p1.X + t * d1x;
+            double iy = p1.Y + t * d1y;
+            XYZ intersection = new XYZ(ix, iy, 0);
+            
+            var distances = new[]
+            {
+                new XYZ(p1.X, p1.Y, 0).DistanceTo(intersection),
+                new XYZ(p2.X, p2.Y, 0).DistanceTo(intersection),
+                new XYZ(p3.X, p3.Y, 0).DistanceTo(intersection),
+                new XYZ(p4.X, p4.Y, 0).DistanceTo(intersection)
+            };
+            double minDist = distances.Min();
+            double maxDist = distances.Max();
+            double symmetryRatio = minDist / maxDist;
+            if (symmetryRatio < 0.15)
+            {
+                DebugRejections.Add($"SYMMETRY: ratio={symmetryRatio:F2}  dists={string.Join(",", distances.Select(d => (d * 304.8).ToString("F0")))}");
+                return null;
+            }
+
+            // âœ“ Há»£p lá»‡
+            double x = p1.X + t * d1x;
+            double y = p1.Y + t * d1y;
+            double z = (p1.Z + p2.Z + p3.Z + p4.Z) / 4.0;
+
+            return new XIntersectionResult
+            {
+                Intersection = new XYZ(x, y, z),
+                T = t,
+                S = s,
+                Angle = angleDeg,
+                LengthRatio = lengthRatio
+            };
+        }
+
+        private class XIntersectionResult
+        {
+            public XYZ Intersection { get; set; }
+            public double T { get; set; }
+            public double S { get; set; }
+            public double Angle { get; set; }
+            public double LengthRatio { get; set; }
+        }
+
+        /// <summary>
+        /// Khá»­ cÃ¡c lines trÃ¹ng láº·p (cÃ¹ng tá»a Ä‘á»™ start+end hoáº·c ngÆ°á»£c láº¡i)
+        /// </summary>
+        private List<Line> DeduplicateLines(List<Line> lines)
+        {
+            var unique = new List<Line>();
+            const double tol = 0.005; // ~1.5mm
+
+            foreach (var line in lines)
+            {
+                var s = line.GetEndPoint(0);
+                var e = line.GetEndPoint(1);
+                bool isDuplicate = false;
+
+                foreach (var existing in unique)
+                {
+                    var es = existing.GetEndPoint(0);
+                    var ee = existing.GetEndPoint(1);
+
+                    // Kiá»ƒm tra cÃ¹ng chiá»u hoáº·c ngÆ°á»£c chiá»u
+                    if ((s.DistanceTo(es) < tol && e.DistanceTo(ee) < tol) ||
+                        (s.DistanceTo(ee) < tol && e.DistanceTo(es) < tol))
+                    {
+                        isDuplicate = true;
+                        break;
+                    }
+                }
+
+                if (!isDuplicate)
+                    unique.Add(line);
+            }
+
+            return unique;
+        }
+
+        /// <summary>
+
+=== FILE 3: Revit Journal (Latest) ===
+
+=== REVIT CONTEXT CAPTURE ===
+Captured at: 2026-03-18 11:09:54
+
+=== REVIT JOURNAL (LATEST) ===
+File: C:\Users\admin\AppData\Local\Autodesk\Revit\Autodesk Revit 2023\Journals\journal.0094.txt
+Size: 457.1 KB
+Last Modified: 2026-03-18 11:07:08
+
+--- LAST 50 LINES (FULL, UNFILTERED) ---
+[3652]   ' 9:<  0% Opening Elevations and Sections  (0) 
+[3653]   ' 9:<  0% In Regnerate                     (3106) 
+[3654]   ' 9:<  0% In Autojoin                      (0) 
+[3655]   ' 9:<  0% In Overlap Checking              (0) 
+[3656]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[3657]   ' 9:<  100% Other                            (38643617) 
+[3658]   ' 9:< total bytes expanded: 38646723 
+[3659]   ' 9:< ;EES;0;0;0;0;0;0;0;0;100; 
+[3660]   '10:< Connecting session [$c7b2060e] to Worksharing Log [C:\Users\admin\AppData\Local\Autodesk\Revit\Autodesk Revit 2023\Journals\journal.0094.txt] 
+[3661]   '10:< Additional IP address/name found for host HCM-MEP48: 192.168.1.96  
+[3662]     'E 18-Mar-2026 11:07:08.147;   8:< 
+[3663]     ' [Jrn.ExternalResourceLocalPath] Rvt.Attr.ExternalResourceType: 8375824a-f003-4fe1-a713-d6cc6aa7e715      1Rvt.Attr.ExternalResourceServerName: <None>  ,      0
+[3664]     'E 18-Mar-2026 11:07:08.150;   8:< 
+[3665]     ' [Jrn.ExternalResourceLocalPath] Rvt.Attr.ExternalResourceType: 8375824a-f003-4fe1-a713-d6cc6aa7e715      1Rvt.Attr.ExternalResourceServerName: <None>  ,      0
+[3666]     'E 18-Mar-2026 11:07:08.152;   8:< 
+[3667]     ' [Jrn.ExternalResourceLocalPath] Rvt.Attr.ExternalResourceType: 8375824a-f003-4fe1-a713-d6cc6aa7e715      1Rvt.Attr.ExternalResourceServerName: <None>  ,      0
+[3668]   ' 7:< Unnecessary nesting;E:\Ship\2023_px64\Source\Revit\PersistenceDB\Document\PostLoadDocument.cpp;538;ID_SETTINGS_SNAPPING ;N++E(N); 
+[3669]     'E 18-Mar-2026 11:07:08.176;   8:< 
+[3670]     ' [Jrn.ExternalResourceLoad] Rvt.Attr.ExternalResourceType: b6305212-4915-4526-b659-be2d6f97174f Rvt.Attr.ExternalResourceServer: bd4f0f53-394a-4468-b37e-1e7949013382      0
+[3671]   'C 18-Mar-2026 11:07:08.176;   8:< The current load request is an automated one. 
+[3672]     'E 18-Mar-2026 11:07:08.178;   8:< 
+[3673]     ' [Jrn.ExternalResourceLoad] Rvt.Attr.ExternalResourceType: cf823dbb-21d2-42e0-a39c-1cb523a8cec2 Rvt.Attr.ExternalResourceServer: bd4f0f53-394a-4468-b37e-1e7949013382      0
+[3674]   'C 18-Mar-2026 11:07:08.178;   8:< The current load request is an automated one. 
+[3675]   ' 7:< Document save history --> : 
+[3676]   ' 7:<   Revit 2018 - Preview Pre-Release 2018 (2018.000) : 20170106_1515(x64) 
+[3677]   ' 7:<   Revit 2018 2018 (2018.000) : 20170223_1515(x64) 
+[3678]   ' 7:<   Revit 2022 2022 (2022.000) : 20210224_1515(x64) 
+[3679]   ' 7:<   Revit 2022 2022 (2022.000) : 20241107_1515(x64) 
+[3680]   ' 7:<   Revit 2022 2022 (2022.000) : 20230915_1530(x64) 
+[3681]   ' 7:<   Revit 2023 2023 (2023.000) : 20240411_0945(x64) 
+[3682]   ' 7:<   Revit 2023 2023 (2023.000) : 20220304_1515(x64) 
+[3683]   ' 7:<   Revit 2023 2023 (2023.000) : 20230828_1515(x64) 
+[3684]   ' 7:< Document save history <-- 
+[3685]   ' 12.221166        6:<<FormOrAbandon::openFromModelPath [Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\T6,9,12,15\FPT4_PCO_PTN_KC_T09.rvt] 
+[3686]   ' 5:< Third Party Updater 'Revit: LevelElevationChangesBasedGridUpdater' registered for document 'FPT4_PCO_PTN_KC_T09'. 
+[3687]   ' 5:< Third Party Updater 'Revit: ObjectNumberingUpdater' registered for document 'FPT4_PCO_PTN_KC_T09'. 
+[3688]   ' 5:< Third Party Updater 'Revit: ObjectNumberingUpdater' registered for document 'FPT4_PCO_PTN_KC_T09'. 
+[3689]   ' 5:< Third Party Updater 'Revit: ObjectNumberingUpdater' registered for document 'FPT4_PCO_PTN_KC_T09'. 
+[3690]   ' 12.302068       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\T6,9,12,15\FPT4_PCO_PTN_KC_T09.rvt 
+[3691]     'E 18-Mar-2026 11:07:08.211;   4:< 
+[3692]     ' [Jrn.ExternalResourceLoad] Rvt.Attr.ExternalResourceType: 5e6433a2-9679-4d1f-943e-c5215f772b8a 0
+[3693]     'E 18-Mar-2026 11:07:08.215;   4:< 
+[3694]     ' [Jrn.ExternalResourceLocalPath] Rvt.Attr.ExternalResourceType: 5e6433a2-9679-4d1f-943e-c5215f772b8a      4Rvt.Attr.ExternalResourceServerName: <None>  ,      0
+[3695]   ' 4:<  0 ModelServerState "Created": Current server = "Not Queried", Model server = "", Model server state = "Not Applicable" 
+[3696]   ' 4:<  0 ModelServerState "Destroyed": Current server = "Not Queried", Model server = "", Model server state = "Not Applicable" 
+[3697]   'C 18-Mar-2026 11:07:08.374;  File: Open 
+[3698]   ' 6:< Connecting session [$eea4d3cb] to Worksharing Log [C:\Users\admin\AppData\Local\Autodesk\Revit\Autodesk Revit 2023\Journals\journal.0094.txt] 
+[3699]   ' 6:< Additional IP address/name found for host HCM-MEP48: 192.168.1.96  
+[3700]     'E 18-Mar-2026 11:07:08.454;   9:< 
+[3701]     ' [Jrn.BasicFileInfo] Rvt.Attr.Worksharing: Not enabled Rvt.Attr.Username:  Rvt.Attr.CentralModelPath:  Rvt.Attr.RevitBuildVersion: Autodesk Revit 2023 (Build: 20220304_1515(x64)) Rvt.Attr.LastSavePath: Y:\2026\01_FPT4\01. WIP\02. STR Model\PH?N THÂN\T6,9,12,15\FPT4_PCO_PTN_KC_T12.rvt Rvt.Attr.LTProject: notLTProject Rvt.Attr.LocaleWhenSaved: ENU Rvt.Attr.FileExt: rvt 
+
+=== ALL ERRORS & WARNINGS IN JOURNAL ===
+Found 58 error/warning lines:
+[1102] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2018 assembly
+[1108] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2019 assembly
+[1115] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2020 assembly
+[1122] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2021 assembly
+[1129] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2022 assembly
+[1136] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2023 assembly
+[1138] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitLabs.PyRevit.Runtime.2024 assembly
+[1146] ' 0:< API_ERROR { : Assembly version conflict in some references in pyRevitRunner assembly
+[1151] ' 0:< API_ERROR { : Assembly version conflict in some references in MadMilkman.Ini assembly
+[1156] ' 0:< API_ERROR { : Assembly version conflict in some references in System.Threading.Tasks.Extensions assembly
+[1160] ' 0:< API_ERROR { : Assembly version conflict in some references in System.Collections.Immutable assembly
+[1403] ' 0:< API_ERROR { : Assembly version conflict in some references in RBC.Revit.dll assembly
+[1486] 'C 18-Mar-2026 11:02:06.535;  ->DesktopMFCApp::doStartupWarnings 
+[1524] 'C 18-Mar-2026 11:02:06.820;   0:< postConditionalWarnings 
+[1525] 'C 18-Mar-2026 11:02:06.820;   0:< giveAtomRegistrationWarnings 
+[1526] 'C 18-Mar-2026 11:02:06.820;   0:< warnings->consumeAll 
+[1529] 'C 18-Mar-2026 11:02:06.820;   0:< start up warnings for AddIns 
+[1530] 'C 18-Mar-2026 11:02:06.821;  <-DesktopMFCApp::doStartupWarnings 
+[1580] ' 1:< API_ERROR { : Assembly version conflict in some references in Autodesk.C4R.Client assembly
+[2069]   ' 5:<  0% Reviewing PostedWarnings         (0) 
+[2217]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[2223]   ' 9:< s_alreadyLoading loadingLinkedFile LinkLoadingFailureProcessor 
+[2418]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[2610]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[2814]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[2965]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[3179]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[3330]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[3508]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+[3656]   ' 9:<  0% Reviewing PostedWarnings         (0) 
+
+=== REVIT FILES DETECTED ===
+"File Name"  , "IDOK" , "Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_COMBINE.rvt"
+' 18.856761       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_T18.rvt
+' 24.256564       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_T17.rvt
+' 21.365631       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_T19.rvt
+' 21.071366       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_T20.rvt
+'  3.391916       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_TMai.rvt
+' 10.952646       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_TTUM.rvt
+'  1.539807       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_TKTTM.rvt
+' 19.273597       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\FPT4_PCO_PTN_KC_T06.rvt
+' 12.302068       5:<<Load linked file: Z:\01. HOSO_HANHCHINH_VOI_CDT_TVGS\1.4 BAN VE PHAT HANH\0.BIM\01. WIP\1.REVIT\PH?N THÂN\T6,9,12,15\FPT4_PCO_PTN_KC_T09.rvt
+
+--- Recent .rvt backups in journal folder ---
+  FPT4_PCO_PNG_KC_H02_20260317-121834-710.rvt | 43.4 MB | 2026-03-17 19:18:26
+  FPT4_PCO_PNG_COMBINE_20260317-093904-437.rvt | 24.3 MB | 2026-03-17 16:39:01
+  FPT4_PCO_PNG_KC_T01_20260317-084618-834.rvt | 32.7 MB | 2026-03-17 15:46:14
+  FPT4_PCO_PNG_KC_T01_20260317-084424-640.rvt | 32.7 MB | 2026-03-17 15:44:20
+  FPT4_PCO_PNG_KC_T01_20260317-084402-407.rvt | 32.7 MB | 2026-03-17 15:43:58
+
+=== REVIT VERSIONS INSTALLED ===
+  Autodesk Revit 2023 | 93 journals | Last: 2026-03-18 11:07:08
+  Autodesk Revit 2024 | 2 journals | Last: 2026-03-11 13:55:38
+  Autodesk Revit 2025 | 1 journals | Last: 2026-03-11 13:56:09
+
+=== END OF REVIT CONTEXT ===
+
