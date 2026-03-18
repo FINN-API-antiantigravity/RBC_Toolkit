@@ -961,7 +961,19 @@ namespace RBC.Revit.Commands.Structure
                         }
                         snappedPoly.Add(snappedVertex);
                     }
-                    snappedPolygons.Add(snappedPoly);
+
+                    // ★ FIX: Validate snap result — nếu edge nào bị collapsed → dùng polygon gốc
+                    bool snapValid = true;
+                    for (int si = 0; si < snappedPoly.Count; si++)
+                    {
+                        int sNext = (si + 1) % snappedPoly.Count;
+                        if (snappedPoly[si].IsAlmostEqualTo(snappedPoly[sNext], 0.001))
+                        {
+                            snapValid = false;
+                            break;
+                        }
+                    }
+                    snappedPolygons.Add(snapValid ? snappedPoly : new List<XYZ>(polygon));
                 }
             }
             catch
