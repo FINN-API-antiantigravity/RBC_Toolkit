@@ -274,6 +274,7 @@ namespace RBC.Revit.Commands.Structure
                     int successCount = 0;
                     int failCount = 0;
                     string stepErrors = "";
+                    var createdShaftIds = new List<ElementId>(); // Track created shaft IDs for highlighting
 
                     // ★ PERF: Tạo TẤT CẢ shafts trong 1 transaction duy nhất
                     // NewOpening() không dùng SketchEditScope → an toàn batch
@@ -311,6 +312,7 @@ namespace RBC.Revit.Commands.Structure
                                         topOffsetParam.Set(OFFSET_FEET);
 
                                     successCount++;
+                                    createdShaftIds.Add(tempOpening.Id);
                                 }
                                 else
                                 {
@@ -331,6 +333,51 @@ namespace RBC.Revit.Commands.Structure
                     shaftErrorMsg = $"Thành công: {successCount}/{mergedPolygons.Count}";
                     if (failCount > 0)
                         shaftErrorMsg += $" ({failCount} lỗi)";
+
+                    // ★ HIGHLIGHT: Tô màu các shaft đã tạo trong view hiện tại
+                    if (createdShaftIds.Count > 0)
+                    {
+                        try
+                        {
+                            using (Transaction hlTrans = new Transaction(doc, "Highlight Shaft Openings"))
+                            {
+                                hlTrans.Start();
+
+                                var ogs = new OverrideGraphicSettings();
+                                // Màu xanh lá nổi bật (RGB 0, 255, 0)
+                                var highlightColor = new Autodesk.Revit.DB.Color(0, 255, 0);
+                                ogs.SetSurfaceForegroundPatternColor(highlightColor);
+                                ogs.SetSurfaceBackgroundPatternColor(highlightColor);
+                                ogs.SetProjectionLineColor(highlightColor);
+                                ogs.SetProjectionLineWeight(5);
+
+                                // Tìm solid fill pattern để tô đặc
+                                var solidFill = new FilteredElementCollector(doc)
+                                    .OfClass(typeof(FillPatternElement))
+                                    .Cast<FillPatternElement>()
+                                    .FirstOrDefault(fp => fp.GetFillPattern().IsSolidFill);
+
+                                if (solidFill != null)
+                                {
+                                    ogs.SetSurfaceForegroundPatternId(solidFill.Id);
+                                    ogs.SetSurfaceBackgroundPatternId(solidFill.Id);
+                                }
+
+                                foreach (var shaftId in createdShaftIds)
+                                {
+                                    if (doc.GetElement(shaftId) != null)
+                                        activeView.SetElementOverrides(shaftId, ogs);
+                                }
+
+                                hlTrans.Commit();
+                            }
+
+                            // Select và zoom để user thấy tổng quan
+                            uidoc.Selection.SetElementIds(createdShaftIds);
+                            uidoc.ShowElements(createdShaftIds);
+                        }
+                        catch { }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -367,7 +414,9 @@ namespace RBC.Revit.Commands.Structure
                     $"Bước 1 - Vẽ nét: {drawnLineCount} lines\n" +
                     $"Bước 2 - Đường bao: {polyCount} polygons\n" +
                     $"Bước 3 - Shaft: {shaftCount} opening ({shaftErrorMsg})\n" +
-                    $"Bước 4 - Xóa detail: {deletedDetailCount} lines");
+                    $"Bước 4 - Xóa detail: {deletedDetailCount} lines\n\n" +
+                    $"★ Các Shaft đã tạo được TÔ MÀU XANH LÁ trong view.\n" +
+                    $"Kiểm tra vị trí nào chưa có Shaft và bổ sung thủ công.");
 
                 // Bước 4: Hiển thị UI danh sách lỗi nếu có
                 if (allCollectedErrors.Count > 0)
