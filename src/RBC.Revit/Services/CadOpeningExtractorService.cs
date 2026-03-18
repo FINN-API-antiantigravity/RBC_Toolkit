@@ -748,11 +748,11 @@ namespace RBC.Revit.Services
                 return null;
 
             // === Kiểm tra 3: Tỷ lệ chiều dài ===
-            // Cho phép lỗ cực dẹt (needle-shaped X marks)
+            // Cho phép lỗ rất dẹt (200x2000mm = ratio 0.1)
             double len1 = line1.Length;
             double len2 = line2.Length;
             double lengthRatio = Math.Min(len1, len2) / Math.Max(len1, len2);
-            if (lengthRatio < 0.15)
+            if (lengthRatio < 0.10)
                 return null;
 
             // === Kiểm tra 4: Góc giữa 2 nét ===
@@ -780,7 +780,7 @@ namespace RBC.Revit.Services
             double minDist = distances.Min();
             double maxDist = distances.Max();
             // Cho phép X rất lệch (1 cạnh rất ngắn so với cạnh kia)
-            if (maxDist == 0 || (minDist / maxDist) < 0.05)
+            if (maxDist == 0 || (minDist / maxDist) < 0.02)
                 return null;
 
             // ✓ Hợp lệ
@@ -870,125 +870,6 @@ namespace RBC.Revit.Services
                 new XYZ(maxX, maxY, 0),
                 new XYZ(minX, maxY, 0)
             };
-        }
-
-        /// <summary>
-        /// Tạo hộp chữ nhật định hướng (OBB) bằng cách "Neo tâm" tại dấu X và "Hút biên" vào các nét bao ngoài.
-        /// Giải quyết Vấn đề #5 mà KHÔNG gây lỗi Giant Shaft.
-        /// Tự động sinh các nét ngang/dọc bị thiếu dựa trên giới hạn của nét song song.
-        /// </summary>
-        public List<XYZ> CreateSmartRectanglePoints(XMarkerInfo marker, List<Line> allLines)
-        {
-            if (marker == null) return null;
-
-            XYZ center = marker.Center;
-            XYZ p1 = marker.Line1.GetEndPoint(0), p2 = marker.Line1.GetEndPoint(1);
-            XYZ p3 = marker.Line2.GetEndPoint(0), p4 = marker.Line2.GetEndPoint(1);
-
-            // 1. Dựng Trục tọa độ cục bộ (OBB) dựa trên đường phân giác chữ X
-            XYZ v1 = (p2 - p1).Normalize();
-            XYZ v2 = (p4 - p3).Normalize();
-            if (v1.DotProduct(v2) < 0) v2 = -v2;
-
-            XYZ axisY = (v1 + v2).Normalize();
-            XYZ axisX = new XYZ(-axisY.Y, axisY.X, 0).Normalize();
-
-            // 2. Gom các nét lân cận (bán kính hẹp = nửa độ dài X + ~500mm)
-            double searchRadius = Math.Max(marker.Line1.Length, marker.Line2.Length) / 2.0 + 1.64;
-            var localLines = allLines.Where(l =>
-                l.GetEndPoint(0).DistanceTo(center) < searchRadius ||
-                l.GetEndPoint(1).DistanceTo(center) < searchRadius).ToList();
-
-            // Sửa trục trinh sát bằng nét biên rõ rệt nhất (nếu có)
-            XYZ dirY = axisY, dirX = axisX;
-            var bounds = localLines
-                .Where(l => l != marker.Line1 && l != marker.Line2)
-                .OrderByDescending(l => l.Length).ToList();
-            foreach (var l in bounds)
-            {
-                XYZ dir = (l.GetEndPoint(1) - l.GetEndPoint(0)).Normalize();
-                if (Math.Abs(dir.DotProduct(axisY)) > 0.96) { dirY = dir; dirX = new XYZ(-dir.Y, dir.X, 0).Normalize(); break; }
-                if (Math.Abs(dir.DotProduct(axisX)) > 0.96) { dirX = dir; dirY = new XYZ(-dir.X, dir.Y, 0).Normalize(); break; }
-            }
-
-            // 3. Hình bao cơ sở từ dấu X
-            double oMinX = double.MaxValue, oMaxX = double.MinValue;
-            double oMinY = double.MaxValue, oMaxY = double.MinValue;
-            foreach (var p in new[] { p1, p2, p3, p4 })
-            {
-                double px = (p - center).DotProduct(dirX);
-                double py = (p - center).DotProduct(dirY);
-                if (px < oMinX) oMinX = px; if (px > oMaxX) oMaxX = px;
-                if (py < oMinY) oMinY = py; if (py > oMaxY) oMaxY = py;
-            }
-
-            // 4. SMART SNAP: Hút biên vào nét song song lân cận (tầm 300mm → tránh Giant Shaft)
-            double snapTol = 0.98; // ~300mm
-
-            foreach (var line in localLines)
-            {
-                if (line == marker.Line1 || line == marker.Line2) continue;
-
-                XYZ lp1 = line.GetEndPoint(0), lp2 = line.GetEndPoint(1);
-                XYZ lDir = (lp2 - lp1).Normalize();
-
-                // Nét SONG SONG TRỤC DỌC → hút 2 bên sườn
-                if (Math.Abs(lDir.DotProduct(dirY)) > 0.98)
-                {
-                    double cx = ((lp1 + lp2) / 2.0 - center).DotProduct(dirX);
-                    double py1 = (lp1 - center).DotProduct(dirY);
-                    double py2 = (lp2 - center).DotProduct(dirY);
-
-                    if (Math.Max(py1, py2) < oMinY - snapTol || Math.Min(py1, py2) > oMaxY + snapTol) continue;
-
-                    if (cx < 0 && Math.Abs(cx - oMinX) < snapTol)
-                    {
-                        oMinX = cx;
-                        oMinY = Math.Min(oMinY, Math.Min(py1, py2));
-                        oMaxY = Math.Max(oMaxY, Math.Max(py1, py2));
-                    }
-                    if (cx > 0 && Math.Abs(cx - oMaxX) < snapTol)
-                    {
-                        oMaxX = cx;
-                        oMinY = Math.Min(oMinY, Math.Min(py1, py2));
-                        oMaxY = Math.Max(oMaxY, Math.Max(py1, py2));
-                    }
-                }
-
-                // Nét SONG SONG TRỤC NGANG → hút nắp trên/dưới
-                if (Math.Abs(lDir.DotProduct(dirX)) > 0.98)
-                {
-                    double cy = ((lp1 + lp2) / 2.0 - center).DotProduct(dirY);
-                    double px1 = (lp1 - center).DotProduct(dirX);
-                    double px2 = (lp2 - center).DotProduct(dirX);
-
-                    if (Math.Max(px1, px2) < oMinX - snapTol || Math.Min(px1, px2) > oMaxX + snapTol) continue;
-
-                    if (cy < 0 && Math.Abs(cy - oMinY) < snapTol)
-                    {
-                        oMinY = cy;
-                        oMinX = Math.Min(oMinX, Math.Min(px1, px2));
-                        oMaxX = Math.Max(oMaxX, Math.Max(px1, px2));
-                    }
-                    if (cy > 0 && Math.Abs(cy - oMaxY) < snapTol)
-                    {
-                        oMaxY = cy;
-                        oMinX = Math.Min(oMinX, Math.Min(px1, px2));
-                        oMaxX = Math.Max(oMaxX, Math.Max(px1, px2));
-                    }
-                }
-            }
-
-            // 5. Kết xuất 4 góc đóng kín
-            XYZ c1 = center + dirX * oMinX + dirY * oMinY;
-            XYZ c2 = center + dirX * oMaxX + dirY * oMinY;
-            XYZ c3 = center + dirX * oMaxX + dirY * oMaxY;
-            XYZ c4 = center + dirX * oMinX + dirY * oMaxY;
-
-            // Kiểm tra kích thước hợp lệ
-            if (c1.DistanceTo(c2) < 0.01 || c1.DistanceTo(c4) < 0.01) return null;
-
-            return new List<XYZ> { c1, c2, c3, c4 };
         }
 
         #region Rectangle Merge (L/U/T shapes)

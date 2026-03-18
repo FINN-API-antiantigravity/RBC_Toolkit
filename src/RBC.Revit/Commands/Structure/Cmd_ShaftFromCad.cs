@@ -155,11 +155,11 @@ namespace RBC.Revit.Commands.Structure
                 var cadExtractor = new CadOpeningExtractorService(uidoc);
                 var xMarkers = cadExtractor.FindXMarkersWithEndpoints(allLines);
 
-                // Tạo rectangles từ X markers (Smart Snap OBB — hút biên nét song song)
+                // Tạo rectangles từ X markers
                 var individualRects = new List<List<XYZ>>();
                 foreach (var marker in xMarkers)
                 {
-                    var rect = cadExtractor.CreateSmartRectanglePoints(marker, allLines);
+                    var rect = cadExtractor.CreateRectanglePointsFromXMarker(marker);
                     if (rect != null && rect.Count >= 4)
                         individualRects.Add(rect);
                 }
