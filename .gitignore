@@ -1,29 +1,62 @@
-# Bắt buộc: Loại trừ thư mục output và cache của Visual Studio/Build
+# ============================
+# .NET / C# Build Output
+# ============================
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
 [Bb]in/
 [Oo]bj/
+
+# ============================
+# Visual Studio
+# ============================
 .vs/
-*.user
 *.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.rsuser
+
+# ============================
+# NuGet
+# ============================
+*.nupkg
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+
+# ============================
+# Build Results
+# ============================
+[Dd]ebugPublic/
+[Rr]eleases/
+build/
+*.dll
+*.exe
 *.pdb
-*.cache
-*.log
 
-# File tạm của Revit
-journal.*.txt
-*.slog
+# ============================
+# Generated / Large Files
+# ============================
+RBC_Full_Context.txt
+Revit_Context.txt
+*.bmp
+*.zip
 
-# File cấu hình do người dùng tạo/quản lý nội bộ
-# (Nếu bạn dùng Visual Studio)
-*.user
-*.suo
-*.userprefs
-*.vspscc
+# ============================
+# WPF Temp Files
+# ============================
+*_wpftmp.csproj
 
-# File tài nguyên (nếu không dùng)
-# (Thường là không nên bỏ qua trừ khi bạn lưu chúng ở thư mục khác)
-# *.dll
-# *.exe
-
-# Các file IDE (nếu dùng các IDE khác ngoài VS)
-# (Ví dụ: JetBrains Rider)
-_ReSharper*/
+# ============================
+# OS / Misc
+# ============================
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store

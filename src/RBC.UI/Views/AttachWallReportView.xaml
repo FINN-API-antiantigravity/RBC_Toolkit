@@ -1,0 +1,72 @@
+﻿<Window x:Class="RBC.UI.Views.AttachWallReportView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{Binding WindowTitle}" 
+        Height="500" Width="900"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
+        Background="#F0F0F0">
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Border Background="White" BorderBrush="#DDD" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,0,0,10">
+            <TextBlock Text="{Binding Summary}" FontWeight="Bold" FontSize="14" Foreground="#333"/>
+        </Border>
+
+        <DataGrid Grid.Row="1" ItemsSource="{Binding Reports}" 
+                  SelectedItem="{Binding SelectedReport}"
+                  AutoGenerateColumns="False" IsReadOnly="True"
+                  SelectionMode="Single" 
+                  BorderBrush="#DDD" BorderThickness="1" Background="White">
+            <DataGrid.Resources>
+                <Style TargetType="DataGridCell">
+                    <Setter Property="Padding" Value="5"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="DataGridCell">
+                                <Border Padding="{TemplateBinding Padding}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Background="{TemplateBinding Background}" SnapsToDevicePixels="True">
+                                    <ContentPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </DataGrid.Resources>
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="ID Tường" Binding="{Binding WallId}" Width="80"/>
+                <DataGridTextColumn Header="Loại Tường" Binding="{Binding WallType}" Width="250"/>
+                <DataGridTextColumn Header="Offset Mới" Binding="{Binding NewOffset, StringFormat={}{0:F3}}" Width="80"/>
+                <DataGridTextColumn Header="Trạng Thái" Binding="{Binding Status}" Width="120">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Status}" Value="Success">
+                                    <Setter Property="Foreground" Value="Green"/>
+                                    <Setter Property="FontWeight" Value="Bold"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="Error">
+                                    <Setter Property="Foreground" Value="Red"/>
+                                    <Setter Property="FontWeight" Value="Bold"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Status}" Value="NoTargetFound">
+                                    <Setter Property="Foreground" Value="#FFA500"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="Ghi Chú" Binding="{Binding Note}" Width="*"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Grid Grid.Row="2" Margin="0,10,0,0">
+            <TextBlock Text="* Click chọn dòng để tự động Section Box (Soi lỗi) trong 3D." 
+                       VerticalAlignment="Center" FontStyle="Italic" Foreground="Gray"/>
+            <Button Content="Đóng" Command="{Binding CloseCommand}" 
+                    HorizontalAlignment="Right" Width="100" Height="30" FontWeight="Bold"/>
+        </Grid>
+    </Grid>
+</Window>

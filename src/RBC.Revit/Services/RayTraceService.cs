@@ -7,89 +7,166 @@ namespace RBC.Revit.Services
 {
     public class RayTraceService
     {
-        private const double MAX_SEARCH_DISTANCE_FEET = 6.5;
-        private const double EDGE_TOLERANCE_FEET = 0.00328;
+        private const double MAX_SEARCH_DISTANCE_FEET = 10.0; // Tầm quét 3m
+        private const double EDGE_TOLERANCE = 0.00328; // 1mm thụt lề bề rộng
+        private const double END_OFFSET = 0.32; // 100mm thụt đầu/đuôi tường
 
-        // [OPTIMIZATION] Hàm tạo Intersector để dùng lại (Re-use)
+        private GeometryAnalyzer _analyzer;
+
+        public RayTraceService()
+        {
+            _analyzer = new GeometryAnalyzer();
+        }
+
+        // [OPTIMIZATION] Hàm dọn dẹp Cache sau khi chạy xong 1 batch
+        public void ClearCache() => _analyzer.ClearCache();
+
         public ReferenceIntersector CreateIntersector(View3D view3D)
         {
+            // Lọc rộng để không bỏ sót bất cứ thứ gì có thể là Sàn/Dầm
             List<BuiltInCategory> cats = new List<BuiltInCategory>
             {
+                BuiltInCategory.OST_Floors,
                 BuiltInCategory.OST_StructuralFraming,
-                BuiltInCategory.OST_Floors
+                BuiltInCategory.OST_Walls, // Cần Wall để detect chính nó
+                BuiltInCategory.OST_GenericModel,
+                // [FIX LỖI] Đổi OST_Foundation -> OST_StructuralFoundation
+                BuiltInCategory.OST_StructuralFoundation
             };
-            ElementMulticategoryFilter targetFilter = new ElementMulticategoryFilter(cats);
+            ElementMulticategoryFilter filter = new ElementMulticategoryFilter(cats);
 
-            ReferenceIntersector intersector = new ReferenceIntersector(targetFilter, FindReferenceTarget.All, view3D);
+            ReferenceIntersector intersector = new ReferenceIntersector(filter, FindReferenceTarget.Element, view3D);
             intersector.FindReferencesInRevitLinks = true;
             return intersector;
         }
 
-        // [OPTIMIZATION] Hàm bắn tia sử dụng Intersector có sẵn
-        public double? FindTargetWithIntersector(ReferenceIntersector intersector, Wall wall)
+        public double? FindTarget(Document doc, ReferenceIntersector intersector, Wall wall)
         {
-            LocationCurve locCurve = wall.Location as LocationCurve;
-            if (locCurve == null) return null;
-            Curve curve = locCurve.Curve;
+            LocationCurve loc = wall.Location as LocationCurve;
+            if (loc == null) return null;
 
-            BoundingBoxXYZ wallBox = wall.get_BoundingBox(null);
-            if (wallBox == null) return null;
+            BoundingBoxXYZ box = wall.get_BoundingBox(null);
+            if (box == null) return null;
 
-            double startZ = wallBox.Min.Z + 0.32;
+            // 1. GENERATE 9 POINTS (LƯỚI 3x3)
+            // Bắn từ bên trong chân tường 1 chút để tránh mặt phẳng trùng
+            double startZ = box.Min.Z + 0.5;
+            List<XYZ> points = Generate9GridPoints(loc.Curve, wall.Width, startZ);
 
-            XYZ midPoint = curve.Evaluate(0.5, true);
-            XYZ wallDirection = (curve.GetEndPoint(1) - curve.GetEndPoint(0)).Normalize();
-            XYZ rightVector = wallDirection.CrossProduct(XYZ.BasisZ).Normalize();
-            double wallWidth = wall.Width;
+            // 2. SCOUTING (Thu thập ứng viên)
+            // Dùng HashSet để loại bỏ trùng lặp ngay từ đầu (Tăng tốc)
+            HashSet<string> uniqueRefIds = new HashSet<string>();
+            List<Reference> candidates = new List<Reference>();
 
-            List<XYZ> rayPoints = new List<XYZ>
+            foreach (XYZ pt in points)
             {
-                new XYZ(midPoint.X, midPoint.Y, startZ),
-                new XYZ(midPoint.X, midPoint.Y, startZ) + rightVector * (wallWidth / 2.0 - EDGE_TOLERANCE_FEET),
-                new XYZ(midPoint.X, midPoint.Y, startZ) - rightVector * (wallWidth / 2.0 - EDGE_TOLERANCE_FEET)
-            };
+                // Bắn tia xuống
+                IList<ReferenceWithContext> hits = intersector.Find(pt, XYZ.BasisZ.Negate());
 
-            List<double> hitElevations = new List<double>();
-
-            foreach (XYZ pt in rayPoints)
-            {
-                // Bắn tia bằng Intersector truyền vào
-                IList<ReferenceWithContext> hits = intersector.Find(pt, new XYZ(0, 0, -1));
-
-                var validHit = hits
-                    .Where(x => x.Proximity <= MAX_SEARCH_DISTANCE_FEET)
-                    .Where(x => x.GetReference().LinkedElementId != ElementId.InvalidElementId)
-                    .OrderBy(x => x.Proximity)
-                    .FirstOrDefault();
-
-                if (validHit != null)
+                // Duyệt qua các vật cản gần nhất
+                foreach (var hit in hits.OrderBy(x => x.Proximity))
                 {
-                    hitElevations.Add(pt.Z - validHit.Proximity);
+                    if (hit.Proximity > MAX_SEARCH_DISTANCE_FEET) break;
+
+                    Reference r = hit.GetReference();
+
+                    // Bỏ qua chính bản thân tường đang xét (Self-Hit)
+                    if (r.ElementId == wall.Id) continue;
+
+                    // Tạo Key duy nhất (ID + LinkID)
+                    string key = $"{r.ElementId}_{r.LinkedElementId}";
+
+                    if (!uniqueRefIds.Contains(key))
+                    {
+                        // Kiểm tra sơ bộ xem có phải Sàn/Dầm không
+                        if (IsValidCategory(doc, r))
+                        {
+                            uniqueRefIds.Add(key);
+                            candidates.Add(r);
+                        }
+                    }
+                    // Nếu gặp vật cản cứng (Sàn/Dầm) thì tia này dừng lại, không xuyên tiếp
+                    // Trừ khi vật cản đó là Wall khác thì có thể xuyên qua
+                    if (IsValidCategory(doc, r)) break;
                 }
             }
 
-            if (hitElevations.Count == 0) return null;
+            // 3. ANALYZE (Phân xử bằng hình học)
+            if (candidates.Count == 0) return null;
 
-            var groupedHits = hitElevations
-                .GroupBy(z => Math.Round(z, 3))
-                .Select(g => new { Elevation = g.Key, Count = g.Count() })
-                .OrderBy(g => g.Elevation)
-                .ToList();
-
-            var lowest = groupedHits.First();
-            if (groupedHits.Count == 1) return lowest.Elevation;
-            if (lowest.Count >= 2) return lowest.Elevation;
-
-            return groupedHits[1].Elevation;
+            // Gọi GeometryAnalyzer để tính Volume và chọn Winner
+            return _analyzer.FindBestTargetElevation(doc, wall, candidates, MAX_SEARCH_DISTANCE_FEET);
         }
 
-        // Backup
-        public double? FindBestTargetElevation(Document doc, Wall wall, View3D view3D)
+        // --- HELPERS ---
+
+        private List<XYZ> Generate9GridPoints(Curve curve, double width, double z)
         {
-            using (var intersector = CreateIntersector(view3D))
+            List<XYZ> results = new List<XYZ>();
+
+            XYZ start = curve.GetEndPoint(0);
+            XYZ end = curve.GetEndPoint(1);
+            XYZ dir = (end - start).Normalize();
+            XYZ right = dir.CrossProduct(XYZ.BasisZ).Normalize();
+
+            // 3 Điểm dọc trục (Thụt vào END_OFFSET để tránh đầu mút)
+            XYZ pStart = start + dir * END_OFFSET;
+            XYZ pEnd = end - dir * END_OFFSET;
+            XYZ pMid = curve.Evaluate(0.5, true);
+
+            // Nếu tường quá ngắn (< 600mm), chỉ lấy 1 điểm giữa
+            if (start.DistanceTo(end) < END_OFFSET * 2.5)
             {
-                return FindTargetWithIntersector(intersector, wall);
+                pStart = pMid;
+                pEnd = pMid;
             }
+
+            List<XYZ> longitudinal = new List<XYZ> { pStart, pMid, pEnd };
+
+            // Offset bề ngang
+            double offset = (width / 2.0) - EDGE_TOLERANCE;
+
+            foreach (XYZ pt in longitudinal)
+            {
+                XYZ center = new XYZ(pt.X, pt.Y, z);
+                results.Add(center); // Tim
+                results.Add(center + right * offset); // Phải
+                results.Add(center - right * offset); // Trái
+            }
+
+            // Distinct lại đề phòng tường ngắn quá các điểm trùng nhau
+            return results.Distinct().ToList();
+        }
+
+        private bool IsValidCategory(Document doc, Reference r)
+        {
+            Element e = null;
+            if (r.LinkedElementId != ElementId.InvalidElementId)
+            {
+                RevitLinkInstance link = doc.GetElement(r.ElementId) as RevitLinkInstance;
+                if (link != null)
+                {
+                    Document linkDoc = link.GetLinkDocument();
+                    if (linkDoc != null) e = linkDoc.GetElement(r.LinkedElementId);
+                }
+            }
+            else
+            {
+                e = doc.GetElement(r.ElementId);
+            }
+
+            if (e == null) return false;
+
+            // Tắt cảnh báo Obsolete cho Revit 2024+
+#pragma warning disable CS0618
+            BuiltInCategory bic = (BuiltInCategory)e.Category.Id.IntegerValue;
+#pragma warning restore CS0618
+
+            return bic == BuiltInCategory.OST_Floors ||
+                   bic == BuiltInCategory.OST_StructuralFraming ||
+                   bic == BuiltInCategory.OST_GenericModel ||
+                   // [FIX LỖI] Đổi OST_Foundation -> OST_StructuralFoundation
+                   bic == BuiltInCategory.OST_StructuralFoundation;
         }
     }
 }

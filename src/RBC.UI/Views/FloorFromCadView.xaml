@@ -1,0 +1,90 @@
+<Window x:Class="RBC.UI.Views.FloorFromCadView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CREATE FLOOR FROM CAD" 
+        Height="280" Width="350"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="ToolWindow"
+        Topmost="True"
+        Background="#2D2D30">
+    <Window.Resources>
+        <!-- Styles -->
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#E0E0E0"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="Margin" Value="0,0,0,5"/>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Margin" Value="0,0,0,15"/>
+            <Setter Property="Height" Value="24"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Margin" Value="0,0,0,15"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="4,0"/>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Background" Value="#007ACC"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#1C97EA"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Floor Type -->
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="Floor Type:"/>
+            <ComboBox ItemsSource="{Binding FloorTypes}" 
+                      SelectedItem="{Binding SelectedFloorType}" 
+                      DisplayMemberPath="Name"/>
+        </StackPanel>
+
+        <!-- Level -->
+        <StackPanel Grid.Row="1">
+            <TextBlock Text="Level:"/>
+            <ComboBox ItemsSource="{Binding Levels}" 
+                      SelectedItem="{Binding SelectedLevel}" 
+                      DisplayMemberPath="Name"/>
+        </StackPanel>
+
+        <!-- Offset -->
+        <StackPanel Grid.Row="2">
+            <TextBlock Text="Height Offset From Level (mm):"/>
+            <TextBox Text="{Binding HeightOffsetMm, UpdateSourceTrigger=PropertyChanged}" />
+        </StackPanel>
+
+        <!-- Buttons -->
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Button Grid.Column="0" Content="Pick Line &amp; Create" 
+                    Command="{Binding StartCommand}" 
+                    Style="{StaticResource PrimaryButton}"/>
+                    
+            <Button Grid.Column="2" Content="Cancel" 
+                    Command="{Binding CancelCommand}" 
+                    Background="#3E3E42" Foreground="White" BorderThickness="0" Height="32"/>
+        </Grid>
+    </Grid>
+</Window>

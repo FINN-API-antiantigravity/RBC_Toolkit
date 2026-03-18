@@ -15,11 +15,13 @@ namespace RBC.Revit.Handlers
         private AuditorViewModel _viewModel;
         private List<BeamAuditResult> _errorsToFix;
         private const double FEET_TO_MM = 304.8;
+        private double _cadUnitMultiplier = 1.0;
 
-        public void Setup(AuditorViewModel vm, List<BeamAuditResult> errors)
+        public void Setup(AuditorViewModel vm, List<BeamAuditResult> errors, double cadUnitMultiplier)
         {
             _viewModel = vm;
             _errorsToFix = errors;
+            _cadUnitMultiplier = cadUnitMultiplier;
         }
 
         public void Execute(UIApplication app)
@@ -42,23 +44,16 @@ namespace RBC.Revit.Handlers
                     FamilyInstance beam = doc.GetElement(eid) as FamilyInstance;
                     if (beam == null) continue;
 
-                    // 1. Lấy kích thước mục tiêu từ Text CAD
-                    List<int> targetDims = ExtractNumbers(item.CadInfo);
-                    if (targetDims.Count < 2) continue; // Không đọc được số từ CAD
+                    // 1. Lấy kích thước mục tiêu từ Text CAD (dùng BxH pattern, không bắt số rác)
+                    List<int> targetDims = ExtractBeamDimensions(item.CadInfo);
+                    if (targetDims.Count < 2) continue; // Không đọc được BxH từ CAD
 
-                    bool isFixed = false;
+                    // Quy đổi đơn vị CAD sang mm
+                    int b_mm = (int)(targetDims[0] * _cadUnitMultiplier);
+                    int h_mm = (int)(targetDims[1] * _cadUnitMultiplier);
 
-                    // 2. Phân loại xử lý
-                    if (targetDims.Count == 2)
-                    {
-                        // --- DẦM ĐƠN (200x300) ---
-                        isFixed = FixSimpleBeam(doc, beam, targetDims[0], targetDims[1]);
-                    }
-                    else
-                    {
-                        // --- DẦM PHỨC (200x300/500...) ---
-                        isFixed = FixComplexBeam(doc, beam, targetDims);
-                    }
+                    // 2. Sửa dầm (luôn là BxH đơn)
+                    bool isFixed = FixSimpleBeam(doc, beam, b_mm, h_mm);
 
                     if (isFixed)
                     {
@@ -143,27 +138,6 @@ namespace RBC.Revit.Handlers
             return false;
         }
 
-        // --- LOGIC 2: SỬA DẦM PHỨC TẠP ---
-        private bool FixComplexBeam(Document doc, FamilyInstance beam, List<int> targetNums)
-        {
-            // Chỉ tìm Type có sẵn (Swap), không dám Duplicate vì không biết map tham số nào
-            Family family = beam.Symbol.Family;
-
-            foreach (ElementId id in family.GetFamilySymbolIds())
-            {
-                FamilySymbol type = doc.GetElement(id) as FamilySymbol;
-                // Kiểm tra nếu tên Type chứa đúng dãy số này
-                List<int> typeNums = ExtractNumbers(type.Name);
-
-                if (ListsAreEqual(targetNums, typeNums))
-                {
-                    if (!type.IsActive) type.Activate();
-                    beam.Symbol = type;
-                    return true;
-                }
-            }
-            return false;
-        }
 
         // --- HELPERS ---
         private bool IsSizeMatch(FamilySymbol type, int b_target, int h_target)
@@ -190,20 +164,35 @@ namespace RBC.Revit.Handlers
             return false;
         }
 
-        private List<int> ExtractNumbers(string s)
+        /// <summary>
+        /// Trích xuất kích thước BxH từ text CAD (cùng logic với AuditorService).
+        /// Ưu tiên format trong ngoặc: (BxH), fallback: BxH bất kỳ đâu.
+        /// </summary>
+        private List<int> ExtractBeamDimensions(string s)
         {
             var list = new List<int>();
-            foreach (Match m in Regex.Matches(s, @"\d+"))
-                if (int.TryParse(m.Value, out int v)) list.Add(v);
+            if (string.IsNullOrEmpty(s)) return list;
+
+            // Pattern 1: Tìm trong ngoặc đơn (40X60) hoặc ( 40 x 60 )
+            var parenthesesMatch = Regex.Match(s, @"\(\s*(\d+)\s*[xX×]\s*(\d+)\s*\)");
+            if (parenthesesMatch.Success)
+            {
+                if (int.TryParse(parenthesesMatch.Groups[1].Value, out int b)) list.Add(b);
+                if (int.TryParse(parenthesesMatch.Groups[2].Value, out int h)) list.Add(h);
+                return list;
+            }
+
+            // Pattern 2: Fallback - Tìm BxH bất kỳ đâu trong text
+            var simpleMatch = Regex.Match(s, @"(\d+)\s*[xX×]\s*(\d+)");
+            if (simpleMatch.Success)
+            {
+                if (int.TryParse(simpleMatch.Groups[1].Value, out int b)) list.Add(b);
+                if (int.TryParse(simpleMatch.Groups[2].Value, out int h)) list.Add(h);
+            }
+
             return list;
         }
 
-        private bool ListsAreEqual(List<int> l1, List<int> l2)
-        {
-            if (l1.Count != l2.Count) return false;
-            for (int i = 0; i < l1.Count; i++) if (l1[i] != l2[i]) return false;
-            return true;
-        }
 
         public string GetName() => "RBC Fix Handler";
     }

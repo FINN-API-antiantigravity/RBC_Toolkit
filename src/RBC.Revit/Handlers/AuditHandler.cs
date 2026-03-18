@@ -18,6 +18,7 @@ namespace RBC.Revit.Handlers
         public List<string> SelectedLines { get; set; }
         public List<string> SelectedTexts { get; set; }
         public double ToleranceFeet { get; set; }
+        public double CadUnitMultiplier { get; set; }
 
         // Hàm thiết lập tham số trước khi chạy
         public void Setup(AuditorViewModel vm, IAuditorService service)
@@ -31,7 +32,7 @@ namespace RBC.Revit.Handlers
             try
             {
                 // 1. CHẠY LOGIC TÍNH TOÁN (An toàn trên luồng Revit)
-                var results = _service.RunAudit(SelectedLines, SelectedTexts, ToleranceFeet);
+                var results = _service.RunAudit(SelectedLines, SelectedTexts, ToleranceFeet, CadUnitMultiplier);
 
                 // 2. CẬP NHẬT GIAO DIỆN (UI)
                 // Vì ObservableCollection phải được update, ta làm sạch và thêm lại
@@ -47,8 +48,8 @@ namespace RBC.Revit.Handlers
                     // 3. TÔ MÀU
                     _service.ColorizeElements(results);
 
-                    // 4. HIỂN THỊ BÁO CÁO
-                    ShowSummary(results);
+                    // 4. CẬP NHẬT SUMMARY TRÊN UI
+                    _viewModel.UpdateSummary();
                 }
                 else
                 {
@@ -61,28 +62,7 @@ namespace RBC.Revit.Handlers
             }
         }
 
-        private void ShowSummary(List<BeamAuditResult> results)
-        {
-            int total = results.Count;
-            int pass = results.Count(x => x.Status == "Blue");
-            int failSize = results.Count(x => x.Status == "Red");
-            int posFail = results.Count(x => x.Status == "Yellow"); // Vàng là sai vị trí
-            int noData = results.Count(x => x.Status == "Cyan");
 
-            string msg = $"HOÀN THÀNH KIỂM TRA!\n" +
-                         $"-----------------------------\n" +
-                         $"Tổng số: {total}\n" +
-                         $"- ✔ Đúng: {pass}\n" +
-                         $"- ✖ Sai kích thước: {failSize}\n" +
-                         $"- ⚠ Sai vị trí: {posFail}\n" +
-                         $"- ? Thiếu dữ liệu: {noData}\n\n" +
-                         $"Bạn có muốn xuất file Excel không?";
-
-            if (MessageBox.Show(msg, "Kết quả RBC", MessageBoxButton.YesNo, MessageBoxImage.Information) == MessageBoxResult.Yes)
-            {
-                _viewModel.ExportReport(results);
-            }
-        }
 
         public string GetName() => "RBC Audit Logic Handler";
     }

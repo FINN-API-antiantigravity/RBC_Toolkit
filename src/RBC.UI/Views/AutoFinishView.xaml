@@ -1,0 +1,183 @@
+<Window x:Class="RBC.UI.Views.AutoFinishView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:converters="clr-namespace:RBC.UI.Converters"
+        mc:Ignorable="d"
+        Title="RBC: Auto-Finish (Trần, Tường, Sàn)" Height="580" Width="480"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize">
+
+    <Window.Resources>
+        <converters:BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        
+        <Style TargetType="GroupBox">
+            <Setter Property="Margin" Value="10,5"/>
+            <Setter Property="Padding" Value="8"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="BorderBrush" Value="#CCCCCC"/>
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Margin" Value="0,4"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#1E88E5" Padding="15">
+            <StackPanel>
+                <TextBlock Text="RBC Auto-Finish" FontSize="18" FontWeight="Bold" Foreground="White"/>
+                <TextBlock Text="Tự động tạo lớp hoàn thiện từ Pick Face" 
+                           Foreground="#BBDEFB" Margin="0,5,0,0" FontWeight="Normal"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Mode Selection -->
+        <GroupBox Header="Chọn Mode:" Grid.Row="1">
+            <StackPanel Orientation="Horizontal">
+                <RadioButton Content="Trần" IsChecked="{Binding IsCeilingMode, Mode=OneWay}" 
+                             Command="{Binding SetCeilingModeCommand}" Margin="0,0,20,0"/>
+                <RadioButton Content="Tường" IsChecked="{Binding IsWallMode, Mode=OneWay}" 
+                             Command="{Binding SetWallModeCommand}" Margin="0,0,20,0"/>
+                <RadioButton Content="Sàn" IsChecked="{Binding IsFloorMode, Mode=OneWay}" 
+                             Command="{Binding SetFloorModeCommand}"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Ceiling Settings -->
+        <GroupBox Header="Cài đặt Trần:" Grid.Row="2" 
+                  Visibility="{Binding IsCeilingMode, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <TextBlock Text="Loại trần:" Margin="0,0,0,5"/>
+                <ComboBox ItemsSource="{Binding CeilingTypes}" 
+                          SelectedItem="{Binding SelectedCeilingType}"
+                          DisplayMemberPath="Name" Height="28" Margin="0,0,0,10"/>
+                
+                <TextBlock Text="Sub-Mode:" Margin="0,0,0,5"/>
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton Content="Align to Face (Trát trần)" 
+                                 IsChecked="{Binding IsAlignToFaceMode, Mode=OneWay}" 
+                                 Command="{Binding SetAlignToFaceModeCommand}" Margin="0,0,20,0"/>
+                    <RadioButton Content="Level-Based (Thạch cao)" 
+                                 IsChecked="{Binding IsLevelBasedMode, Mode=OneWay}"
+                                 Command="{Binding SetLevelBasedModeCommand}"/>
+                </StackPanel>
+                
+                <!-- Level-Based Settings -->
+                <StackPanel Visibility="{Binding IsLevelBasedMode, Converter={StaticResource BoolToVis}}"
+                            Margin="0,10,0,0">
+                    <TextBlock Text="Level:" Margin="0,0,0,5"/>
+                    <ComboBox ItemsSource="{Binding Levels}" 
+                              SelectedItem="{Binding SelectedLevel}"
+                              DisplayMemberPath="Name" Height="28" Margin="0,0,0,10"/>
+                    
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Offset từ Level:" Grid.Column="0" Margin="0,0,10,0"/>
+                        <TextBox Text="{Binding OffsetFromLevel, UpdateSourceTrigger=PropertyChanged}" 
+                                 Grid.Column="1" Height="26"/>
+                        <TextBlock Text="mm" Grid.Column="2" Margin="10,0,0,0"/>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Wall Settings -->
+        <GroupBox Header="Cài đặt Tường:" Grid.Row="3" 
+                  Visibility="{Binding IsWallMode, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <TextBlock Text="Loại tường:" Margin="0,0,0,5"/>
+                <ComboBox ItemsSource="{Binding WallTypes}" 
+                          SelectedItem="{Binding SelectedWallType}"
+                          DisplayMemberPath="Name" Height="28" Margin="0,0,0,10"/>
+                
+                <TextBlock Text="Level:" Margin="0,0,0,5"/>
+                <ComboBox ItemsSource="{Binding Levels}" 
+                          SelectedItem="{Binding SelectedLevel}"
+                          DisplayMemberPath="Name" Height="28"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Floor Settings -->
+        <GroupBox Header="Cài đặt Sàn:" Grid.Row="4" 
+                  Visibility="{Binding IsFloorMode, Converter={StaticResource BoolToVis}}">
+            <StackPanel>
+                <TextBlock Text="Loại sàn:" Margin="0,0,0,5"/>
+                <ComboBox ItemsSource="{Binding FloorTypes}" 
+                          SelectedItem="{Binding SelectedFloorType}"
+                          DisplayMemberPath="Name" Height="28" Margin="0,0,0,10"/>
+                
+                <TextBlock Text="Level:" Margin="0,0,0,5"/>
+                <ComboBox ItemsSource="{Binding Levels}" 
+                          SelectedItem="{Binding SelectedLevel}"
+                          DisplayMemberPath="Name" Height="28"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- RBC Parameters -->
+        <GroupBox Header="Tham số RBC (tùy chọn):" Grid.Row="5">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="100"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Text="HAM/DE/THAP:" Grid.Row="0" Grid.Column="0" Margin="0,0,0,8"/>
+                <TextBox Text="{Binding HamDeThap, UpdateSourceTrigger=PropertyChanged}" 
+                         Grid.Row="0" Grid.Column="1" Height="26" Margin="0,0,0,8"/>
+
+                <TextBlock Text="KHU VUC:" Grid.Row="1" Grid.Column="0" Margin="0,0,0,8"/>
+                <TextBox Text="{Binding KhuVuc, UpdateSourceTrigger=PropertyChanged}" 
+                         Grid.Row="1" Grid.Column="1" Height="26" Margin="0,0,0,8"/>
+
+                <TextBlock Text="VI TRI:" Grid.Row="2" Grid.Column="0" Margin="0,0,0,8"/>
+                <TextBox Text="{Binding ViTri, UpdateSourceTrigger=PropertyChanged}" 
+                         Grid.Row="2" Grid.Column="1" Height="26" Margin="0,0,0,8"/>
+
+                <TextBlock Text="LOAI PHONG:" Grid.Row="3" Grid.Column="0"/>
+                <TextBox Text="{Binding LoaiPhong, UpdateSourceTrigger=PropertyChanged}" 
+                         Grid.Row="3" Grid.Column="1" Height="26"/>
+            </Grid>
+        </GroupBox>
+
+        <!-- Buttons -->
+        <Border Grid.Row="6" Background="#F8F8F8" Padding="15">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <CheckBox Content="Debug Rays" IsChecked="{Binding ShowDebugRays}" 
+                          VerticalAlignment="Center" Margin="0,0,20,0" FontWeight="Normal"/>
+                <Button Content="Hủy" Command="{Binding CancelCommand}" 
+                        IsCancel="True" Padding="15,8" MinWidth="100"/>
+                <Button Content="Bắt đầu Pick Face" Command="{Binding StartCommand}" 
+                        IsDefault="True" Margin="10,0,0,0"
+                        Background="#1E88E5" Foreground="White" FontWeight="Bold"
+                        Padding="15,8" MinWidth="140"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

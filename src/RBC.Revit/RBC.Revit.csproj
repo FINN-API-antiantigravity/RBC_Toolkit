@@ -30,7 +30,7 @@
 	</ItemGroup>
 
 	<Target Name="PostBuild" AfterTargets="PostBuildEvent">
-	  <Exec Command="echo --- BAT DAU COPY FILE SANG REVIT ---&#xD;&#xA;&#xD;&#xA;REM Thay so 2024 o duoi bang phien ban Revit ban dang dung (vi du 2023, 2025)&#xD;&#xA;set &quot;REVIT_FOLDER=%25AppData%25\Autodesk\Revit\Addins\2024&quot;&#xD;&#xA;&#xD;&#xA;REM Tao thu muc neu chua co&#xD;&#xA;if not exist &quot;%25REVIT_FOLDER%25&quot; mkdir &quot;%25REVIT_FOLDER%25&quot;&#xD;&#xA;&#xD;&#xA;REM Copy tat ca file DLL (Bao gom ca Core, UI va thu vien lien quan)&#xD;&#xA;xcopy /Y /Q &quot;$(TargetDir)*.dll&quot; &quot;%25REVIT_FOLDER%25\&quot;&#xD;&#xA;&#xD;&#xA;REM Copy file Addin (Chia khoa)&#xD;&#xA;xcopy /Y /Q &quot;$(ProjectDir)RBC_Toolkit.addin&quot; &quot;%25REVIT_FOLDER%25\&quot;&#xD;&#xA;&#xD;&#xA;echo --- COPY HOAN TAT ---" />
+	  <Exec Command="if not exist &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot; mkdir &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(ProjectDir)RBC_Toolkit.addin&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(TargetDir)RBC.Revit.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(TargetDir)RBC.UI.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;&#xD;&#xA;copy &quot;$(TargetDir)RBC.Core.dll&quot; &quot;$(AppData)\Autodesk\Revit\Addins\2023&quot;" />
 	</Target>
 
 </Project>

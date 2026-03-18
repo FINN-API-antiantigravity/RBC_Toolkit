@@ -1,0 +1,1088 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Selection;
+using RBC.Core.Models;
+using RBC.Revit.Services;
+using RBC.UI.ViewModels;
+using RBC.UI.Views;
+
+namespace RBC.Revit.Commands.Structure
+{
+    /// <summary>
+    /// Command tự động tạo đường bao Opening từ dấu X trong CAD link
+    /// Workflow 2 bước:
+    ///   Bước 1: Vẽ lại tất cả nét từ layer CAD (giống Cmd_MarkXPositions)
+    ///   Bước 2: Từ các nét đã vẽ, nhận diện cặp dấu X → vẽ đường bao rectangle
+    /// </summary>
+    [Transaction(TransactionMode.Manual)]
+    [Regeneration(RegenerationOption.Manual)]
+    public class Cmd_ShaftFromCad : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            Document doc = uidoc.Document;
+            View activeView = doc.ActiveView;
+
+            // Kiểm tra view phải là plan view
+            if (!(activeView is ViewPlan))
+            {
+                TaskDialog.Show("Lỗi", "Vui lòng mở Floor Plan view trước khi chạy lệnh này.");
+                return Result.Failed;
+            }
+
+            try
+            {
+                // Bước 0: Tìm tất cả CAD links
+                var cadLinks = new FilteredElementCollector(doc)
+                    .OfClass(typeof(ImportInstance))
+                    .Cast<ImportInstance>()
+                    .Where(i => i.IsLinked)
+                    .ToList();
+
+                if (cadLinks.Count == 0)
+                {
+                    TaskDialog.Show("Shaft từ CAD", "Không tìm thấy file CAD link nào trong dự án.");
+                    return Result.Cancelled;
+                }
+
+                // Bước 1a: Yêu cầu user pick vào dấu X để xác định layer
+                TaskDialog.Show("Shaft từ CAD",
+                    "Pick vào một nét của dấu X trong file CAD.\n\n" +
+                    "Tool sẽ:\n" +
+                    "  1. Vẽ lại TẤT CẢ nét trên layer đó\n" +
+                    "  2. Nhận diện cặp dấu X\n" +
+                    "  3. Vẽ đường bao rectangle");
+
+                string selectedLayer = null;
+
+                try
+                {
+                    Reference pickedRef = uidoc.Selection.PickObject(
+                        ObjectType.PointOnElement,
+                        new CadLineFilter(doc),
+                        "Pick vào một nét của dấu X trong CAD");
+
+                    if (pickedRef != null)
+                    {
+                        selectedLayer = GetLayerFromPick(doc, pickedRef);
+                    }
+                }
+                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                {
+                    return Result.Cancelled;
+                }
+
+                if (string.IsNullOrEmpty(selectedLayer))
+                {
+                    // Fallback: hiển thị danh sách layer để chọn
+                    var allLayers = GetAllLayers(doc, cadLinks);
+                    if (allLayers.Count == 0)
+                    {
+                        TaskDialog.Show("Lỗi", "Không tìm thấy layer nào trong file CAD.");
+                        return Result.Cancelled;
+                    }
+                    selectedLayer = ShowLayerDialog(allLayers);
+                }
+
+                if (string.IsNullOrEmpty(selectedLayer))
+                {
+                    return Result.Cancelled;
+                }
+
+                // Bước 1b: Trích xuất TẤT CẢ lines từ layer
+                var allLines = new List<Line>();
+                foreach (var cadLink in cadLinks)
+                {
+                    var lines = ExtractLinesFromLayer(doc, cadLink, selectedLayer);
+                    allLines.AddRange(lines);
+                }
+
+                if (allLines.Count == 0)
+                {
+                    TaskDialog.Show("Shaft từ CAD",
+                        $"Không tìm thấy đường nào trong layer \"{selectedLayer}\".");
+                    return Result.Cancelled;
+                }
+
+                // Bước 1c: Vẽ TẤT CẢ lines thành Detail Lines (giống MarkXPositions)
+                int drawnLineCount = 0;
+                int tooShortCount = 0;
+
+                using (Transaction trans = new Transaction(doc, $"Bước 1: Vẽ nét từ layer {selectedLayer}"))
+                {
+                    trans.Start();
+
+                    GraphicsStyle lineStyle = GetWideLineStyle(doc);
+
+                    foreach (var line in allLines)
+                    {
+                        try
+                        {
+                            XYZ start = new XYZ(line.GetEndPoint(0).X, line.GetEndPoint(0).Y, 0);
+                            XYZ end = new XYZ(line.GetEndPoint(1).X, line.GetEndPoint(1).Y, 0);
+
+                            if (start.DistanceTo(end) < 0.001)
+                            {
+                                tooShortCount++;
+                                continue;
+                            }
+
+                            Line flatLine = Line.CreateBound(start, end);
+                            DetailCurve detailCurve = doc.Create.NewDetailCurve(activeView, flatLine);
+
+                            if (detailCurve != null && lineStyle != null)
+                                detailCurve.LineStyle = lineStyle;
+
+                            drawnLineCount++;
+                        }
+                        catch { }
+                    }
+
+                    trans.Commit();
+                }
+
+                // Bước 2a: Nhận diện cặp dấu X → tạo rectangles
+                var cadExtractor = new CadOpeningExtractorService(uidoc);
+                var xMarkers = cadExtractor.FindXMarkersWithEndpoints(allLines);
+
+                // Tạo rectangles từ X markers
+                var individualRects = new List<List<XYZ>>();
+                foreach (var marker in xMarkers)
+                {
+                    var rect = cadExtractor.CreateRectanglePointsFromXMarker(marker);
+                    if (rect != null && rect.Count >= 4)
+                        individualRects.Add(rect);
+                }
+
+                // Bước 2.5: Merge rectangles kề nhau → polygons (L, U, T)
+                var mergedPolygons = cadExtractor.MergeAdjacentRectangles(individualRects);
+
+                // Hiển thị xác nhận
+                string mergeInfo = individualRects.Count != mergedPolygons.Count
+                    ? $"→ Merge thành {mergedPolygons.Count} đường bao (L/U/T)\n\n"
+                    : "\n";
+
+                var confirmResult = TaskDialog.Show("Shaft từ CAD",
+                    $"Bước 1: Đã vẽ {drawnLineCount} nét từ layer \"{selectedLayer}\"\n\n" +
+                    $"Bước 2: Nhận diện {xMarkers.Count} dấu X → {individualRects.Count} rectangles\n" +
+                    mergeInfo +
+                    "Tiến hành vẽ đường bao?",
+                    TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
+
+                if (confirmResult != TaskDialogResult.Yes)
+                    return Result.Succeeded;
+
+                // Bước 2b: Vẽ đường bao polygons
+                int polyCount = 0;
+                int errorCount = 0;
+
+                using (Transaction trans = new Transaction(doc, "Bước 2: Vẽ đường bao từ dấu X"))
+                {
+                    trans.Start();
+
+                    foreach (var polygon in mergedPolygons)
+                    {
+                        try
+                        {
+                            for (int i = 0; i < polygon.Count; i++)
+                            {
+                                int next = (i + 1) % polygon.Count;
+                                XYZ p1 = new XYZ(polygon[i].X, polygon[i].Y, 0);
+                                XYZ p2 = new XYZ(polygon[next].X, polygon[next].Y, 0);
+
+                                if (!p1.IsAlmostEqualTo(p2, 0.001))
+                                {
+                                    Line detailLine = Line.CreateBound(p1, p2);
+                                    doc.Create.NewDetailCurve(activeView, detailLine);
+                                }
+                            }
+                            polyCount++;
+                        }
+                        catch
+                        {
+                            errorCount++;
+                        }
+                    }
+
+                    trans.Commit();
+                }
+                // Bước 3: Tạo Shaft Opening
+                // Tự động lấy level từ mặt bằng chứa file CAD
+                Level selectedLevel = null;
+                if (activeView is ViewPlan viewPlan)
+                    selectedLevel = doc.GetElement(viewPlan.GenLevel.Id) as Level;
+
+                if (selectedLevel == null)
+                {
+                    TaskDialog.Show("Shaft từ CAD",
+                        "Không thể xác định Level từ view hiện tại.\n" +
+                        "Hãy mở mặt bằng (Floor Plan) chứa file CAD rồi chạy lại.");
+                    return Result.Succeeded;
+                }
+
+                // Hỏi xác nhận tạo shaft
+                var shaftConfirm = TaskDialog.Show("Shaft từ CAD",
+                    $"Bước 1-2 hoàn thành:\n" +
+                    $"  • {drawnLineCount} nét, {polyCount} đường bao, {xMarkers.Count} dấu X\n\n" +
+                    $"Bước 3: Tạo 1 Shaft Opening?\n" +
+                    $"  • Level: {selectedLevel.Name}\n" +
+                    $"  • Offset: ±1000mm\n" +
+                    $"  • Boundary: {mergedPolygons.Count} loops\n" +
+                    $"  • Symbolic X: {xMarkers.Count} dấu X",
+                    TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No);
+
+                if (shaftConfirm != TaskDialogResult.Yes)
+                    return Result.Succeeded;
+
+                // 1000mm = 3.28084 feet
+                const double OFFSET_FEET = 3.28084;
+                int shaftCount = 0;
+                string shaftErrorMsg = "";
+                var allCollectedErrors = new List<ShaftErrorInfo>();
+
+                // Bước 2.5: Snap boundary edges vào Floor edges gần nhất (< 30mm)
+                mergedPolygons = SnapPolygonsToStructuralEdges(doc, mergedPolygons, activeView);
+
+                try
+                {
+                    Opening shaftOpening = null;
+                    int addedBoundaryLoops = 0;
+                    string stepErrors = "";
+                    int basePolyIndex = -1;
+
+                    // Thử từng polygon làm base profile tới khi tạo được Shaft hợp lệ
+                    for (int pi = 0; pi < mergedPolygons.Count; pi++)
+                    {
+                        using (Transaction trans = new Transaction(doc, "Bước 3: Tạo base Shaft"))
+                        {
+                            trans.Start();
+                            var failOpts = trans.GetFailureHandlingOptions();
+                            var shaftHandler = new ShaftFailureHandler();
+                            failOpts.SetFailuresPreprocessor(shaftHandler);
+                            trans.SetFailureHandlingOptions(failOpts);
+
+                            CurveArray profile = new CurveArray();
+                            var poly = mergedPolygons[pi];
+                            for (int i = 0; i < poly.Count; i++)
+                            {
+                                int next = (i + 1) % poly.Count;
+                                XYZ p1 = new XYZ(poly[i].X, poly[i].Y, 0);
+                                XYZ p2 = new XYZ(poly[next].X, poly[next].Y, 0);
+                                if (!p1.IsAlmostEqualTo(p2, 0.001))
+                                    profile.Append(Line.CreateBound(p1, p2));
+                            }
+
+                            Opening tempOpening = null;
+                            try
+                            {
+                                tempOpening = doc.Create.NewOpening(selectedLevel, selectedLevel, profile);
+                                if (tempOpening != null)
+                                {
+                                    // Theo yêu cầu: offset luôn là +- 1000mm (3.28084 feet)
+                                    var baseOffsetParam = tempOpening.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET);
+                                    if (baseOffsetParam != null && !baseOffsetParam.IsReadOnly)
+                                        baseOffsetParam.Set(-OFFSET_FEET);
+
+                                    var topOffsetParam = tempOpening.get_Parameter(BuiltInParameter.WALL_TOP_OFFSET);
+                                    if (topOffsetParam != null && !topOffsetParam.IsReadOnly)
+                                        topOffsetParam.Set(OFFSET_FEET);
+                                }
+                            }
+                            catch { }
+
+                            trans.Commit();
+
+                            // Thu thập lỗi từ handler
+                            allCollectedErrors.AddRange(shaftHandler.CollectedErrors);
+
+                            // Nếu commit thành công và opening tồn tại trong database -> lưu lại làm base
+                            if (trans.GetStatus() == TransactionStatus.Committed && tempOpening != null && tempOpening.IsValidObject)
+                            {
+                                shaftOpening = tempOpening;
+                                basePolyIndex = pi;
+                                shaftCount = 1;
+                                addedBoundaryLoops = 1;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (shaftOpening == null || !shaftOpening.IsValidObject)
+                    {
+                        shaftErrorMsg = "Không thể tạo shaft (tất cả đường bao đều không cắt qua sàn).";
+                    }
+                    else
+                    {
+                        // SketchEditScope: thêm remaining boundary loops
+                        if (mergedPolygons.Count > 1)
+                        {
+                            var sketchId = shaftOpening.SketchId;
+                            var sketch = doc.GetElement(sketchId) as Sketch;
+
+                            if (sketch != null)
+                            {
+                                var sketchPlane = sketch.SketchPlane;
+                                double sketchZ = sketchPlane.GetPlane().Origin.Z;
+
+                                using (var editScope = new SketchEditScope(doc, "Thêm boundary loops"))
+                                {
+                                    editScope.Start(sketchId);
+
+                                    using (Transaction trans = new Transaction(doc, "Thêm boundary lines"))
+                                    {
+                                        trans.Start();
+
+                                        for (int pi = 0; pi < mergedPolygons.Count; pi++)
+                                        {
+                                            if (pi == basePolyIndex) continue; // Bỏ qua base polygon đã tạo
+
+                                            try
+                                            {
+                                                var polygon = mergedPolygons[pi];
+                                                for (int i = 0; i < polygon.Count; i++)
+                                                {
+                                                    int next = (i + 1) % polygon.Count;
+                                                    XYZ p1 = new XYZ(polygon[i].X, polygon[i].Y, sketchZ);
+                                                    XYZ p2 = new XYZ(polygon[next].X, polygon[next].Y, sketchZ);
+
+                                                    if (!p1.IsAlmostEqualTo(p2, 0.001))
+                                                        doc.Create.NewModelCurve(Line.CreateBound(p1, p2), sketchPlane);
+                                                }
+                                                addedBoundaryLoops++;
+                                            }
+                                            catch (Exception bEx)
+                                            {
+                                                stepErrors += $"Loop {pi}: {bEx.Message}\n";
+                                            }
+                                        }
+
+                                        trans.Commit();
+                                    }
+
+                                    try
+                                    {
+                                        var sketchCallback = new SketchEditCallback();
+                                        editScope.Commit(sketchCallback);
+                                        allCollectedErrors.AddRange(sketchCallback.CollectedErrors);
+                                    }
+                                    catch (Exception editEx)
+                                    {
+                                        stepErrors += $"Lỗi thêm đường bao: {editEx.Message}\n";
+                                    }
+                                    
+                                    // Sau khi commit SketchEditScope, Revit có thể đã xóa base shaft nếu sketch quá lỗi
+                                    if (shaftOpening != null && !shaftOpening.IsValidObject)
+                                    {
+                                        shaftCount = 0;
+                                        stepErrors += "Revit đã tự động hủy Shaft do đường bao lỗi hoặc không cắt qua sàn.\n";
+                                    }
+                                }
+                            }
+                        }
+
+                        shaftErrorMsg = $"Boundary loops: {addedBoundaryLoops}/{mergedPolygons.Count}" +
+                                        (!string.IsNullOrEmpty(stepErrors) ? $"\n{stepErrors}" : "");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    shaftErrorMsg = ex.Message;
+                    System.Diagnostics.Debug.WriteLine($"Shaft error: {ex.Message}\n{ex.StackTrace}");
+                }
+
+                // Báo cáo kết quả
+                TaskDialog.Show("Shaft từ CAD",
+                    $"Hoàn thành!\n\n" +
+                    $"Bước 1 - Vẽ nét: {drawnLineCount} lines\n" +
+                    $"Bước 2 - Đường bao: {polyCount} polygons\n" +
+                    $"Bước 3 - Shaft: {shaftCount} opening ({shaftErrorMsg})");
+
+                // Bước 4: Hiển thị UI danh sách lỗi nếu có
+                if (allCollectedErrors.Count > 0)
+                {
+                    // Đánh số thứ tự
+                    for (int i = 0; i < allCollectedErrors.Count; i++)
+                        allCollectedErrors[i].Index = i + 1;
+
+                    Action<List<long>> zoomAction = (elementIds) =>
+                    {
+                        try
+                        {
+                            var ids = elementIds
+                                .Select(id => new ElementId(id))
+                                .Where(id => doc.GetElement(id) != null)
+                                .ToList();
+                            if (ids.Count > 0)
+                            {
+                                uidoc.Selection.SetElementIds(ids);
+                                uidoc.ShowElements(ids);
+                            }
+                        }
+                        catch { }
+                    };
+
+                    var errorView = new ShaftErrorView();
+                    var errorVm = new ShaftErrorViewModel(
+                        allCollectedErrors,
+                        zoomAction,
+                        () => errorView.Close());
+                    errorView.DataContext = errorVm;
+                    errorView.Show();
+                }
+
+                return Result.Succeeded;
+            }
+            catch (Exception ex)
+            {
+                message = $"Lỗi: {ex.Message}";
+                TaskDialog.Show("Lỗi", message);
+                return Result.Failed;
+            }
+        }
+
+        #region Layer Detection (logic từ Cmd_MarkXPositions)
+
+        private string GetLayerFromPick(Document doc, Reference pickedRef)
+        {
+            try
+            {
+                Element element = doc.GetElement(pickedRef.ElementId);
+                if (!(element is ImportInstance importInstance)) return null;
+
+                XYZ pickedPoint = pickedRef.GlobalPoint;
+                if (pickedPoint == null) return null;
+
+                Options opt = new Options { ComputeReferences = true };
+                var geoElement = importInstance.get_Geometry(opt);
+                if (geoElement == null) return null;
+
+                double minDistance = double.MaxValue;
+                string closestLayer = null;
+
+                ProcessGeometryForLayer(doc, geoElement, importInstance.GetTransform(),
+                    pickedPoint, ref minDistance, ref closestLayer);
+
+                if (minDistance < 3.0 && !string.IsNullOrEmpty(closestLayer))
+                    return closestLayer;
+            }
+            catch { }
+
+            return null;
+        }
+
+        private void ProcessGeometryForLayer(Document doc, GeometryElement geoElement, Transform transform,
+            XYZ pickedPoint, ref double minDistance, ref string closestLayer)
+        {
+            foreach (GeometryObject geoObj in geoElement)
+            {
+                if (geoObj is GeometryInstance geoInst)
+                {
+                    Transform nestedTransform = transform.Multiply(geoInst.Transform);
+                    var symbolGeo = geoInst.GetSymbolGeometry();
+                    if (symbolGeo != null)
+                        ProcessGeometryForLayer(doc, symbolGeo, nestedTransform, pickedPoint, ref minDistance, ref closestLayer);
+                }
+                else
+                {
+                    string layerName = GetLayerNameFromGeo(doc, geoObj);
+                    if (string.IsNullOrEmpty(layerName) || layerName.StartsWith("Defpoints")) continue;
+
+                    double dist = GetDistanceToGeometry(geoObj, transform, pickedPoint);
+                    if (dist < minDistance)
+                    {
+                        minDistance = dist;
+                        closestLayer = layerName;
+                    }
+                }
+            }
+        }
+
+        private double GetDistanceToGeometry(GeometryObject obj, Transform transform, XYZ point)
+        {
+            try
+            {
+                if (obj is Line line)
+                {
+                    XYZ start = transform.OfPoint(line.GetEndPoint(0));
+                    XYZ end = transform.OfPoint(line.GetEndPoint(1));
+                    return DistancePointToSegment(point, start, end);
+                }
+                else if (obj is PolyLine polyline)
+                {
+                    var coords = polyline.GetCoordinates();
+                    double minDist = double.MaxValue;
+                    for (int i = 0; i < coords.Count - 1; i++)
+                    {
+                        XYZ start = transform.OfPoint(coords[i]);
+                        XYZ end = transform.OfPoint(coords[i + 1]);
+                        double dist = DistancePointToSegment(point, start, end);
+                        if (dist < minDist) minDist = dist;
+                    }
+                    return minDist;
+                }
+                else if (obj is Curve curve)
+                {
+                    XYZ start = transform.OfPoint(curve.GetEndPoint(0));
+                    XYZ end = transform.OfPoint(curve.GetEndPoint(1));
+                    return DistancePointToSegment(point, start, end);
+                }
+            }
+            catch { }
+            return double.MaxValue;
+        }
+
+        private double DistancePointToSegment(XYZ point, XYZ start, XYZ end)
+        {
+            XYZ v = end - start;
+            XYZ w = point - start;
+            double c1 = w.DotProduct(v);
+            if (c1 <= 0) return point.DistanceTo(start);
+            double c2 = v.DotProduct(v);
+            if (c2 <= c1) return point.DistanceTo(end);
+            double b = c1 / c2;
+            XYZ pb = start + b * v;
+            return point.DistanceTo(pb);
+        }
+
+        #endregion
+
+        #region Extract from CAD (logic từ Cmd_MarkXPositions)
+
+        private List<Line> ExtractLinesFromLayer(Document doc, ImportInstance instance, string targetLayer)
+        {
+            var lines = new List<Line>();
+            Transform transform = instance.GetTransform();
+            string targetLayerLower = targetLayer.ToLower();
+
+            var optionsList = new List<Options>
+            {
+                new Options { ComputeReferences = false, IncludeNonVisibleObjects = false },
+                new Options { ComputeReferences = false, IncludeNonVisibleObjects = true },
+                new Options { ComputeReferences = true, IncludeNonVisibleObjects = true }
+            };
+
+            foreach (var opt in optionsList)
+            {
+                try
+                {
+                    GeometryElement geoElement = instance.get_Geometry(opt);
+                    if (geoElement == null) continue;
+                    ProcessGeometryForLines(doc, geoElement, transform, targetLayerLower, lines);
+                }
+                catch { }
+            }
+
+            return lines;
+        }
+
+        private void ProcessGeometryForLines(Document doc, GeometryElement geoElement, Transform transform,
+            string targetLayerLower, List<Line> lines)
+        {
+            foreach (GeometryObject geoObj in geoElement)
+            {
+                try
+                {
+                    if (geoObj is GeometryInstance geoInst)
+                    {
+                        // Lấy từ SymbolGeometry với composed transform
+                        Transform nestedTransform = transform.Multiply(geoInst.Transform);
+                        var symbolGeo = geoInst.GetSymbolGeometry();
+                        if (symbolGeo != null)
+                            ProcessGeometryForLines(doc, symbolGeo, nestedTransform, targetLayerLower, lines);
+
+                        // CŨNG lấy từ InstanceGeometry (đã có transform built-in)
+                        var instanceGeo = geoInst.GetInstanceGeometry();
+                        if (instanceGeo != null)
+                            ProcessGeometryForLines(doc, instanceGeo, Transform.Identity, targetLayerLower, lines);
+                    }
+                    else
+                    {
+                        string layerName = GetLayerNameFromGeo(doc, geoObj);
+                        if (string.IsNullOrEmpty(layerName)) continue;
+
+                        string layerLower = layerName.ToLower();
+                        bool isMatch = layerLower.Equals(targetLayerLower) ||
+                                       layerLower.Contains(targetLayerLower) ||
+                                       targetLayerLower.Contains(layerLower);
+                        if (!isMatch) continue;
+
+                        if (geoObj is Line line)
+                        {
+                            XYZ start = transform.OfPoint(line.GetEndPoint(0));
+                            XYZ end = transform.OfPoint(line.GetEndPoint(1));
+                            if (!start.IsAlmostEqualTo(end, 0.001))
+                                lines.Add(Line.CreateBound(start, end));
+                        }
+                        else if (geoObj is PolyLine polyline)
+                        {
+                            var coords = polyline.GetCoordinates();
+                            for (int i = 0; i < coords.Count - 1; i++)
+                            {
+                                XYZ start = transform.OfPoint(coords[i]);
+                                XYZ end = transform.OfPoint(coords[i + 1]);
+                                if (!start.IsAlmostEqualTo(end, 0.001))
+                                    lines.Add(Line.CreateBound(start, end));
+                            }
+                        }
+                        else if (geoObj is Curve curve)
+                        {
+                            XYZ start = transform.OfPoint(curve.GetEndPoint(0));
+                            XYZ end = transform.OfPoint(curve.GetEndPoint(1));
+                            if (!start.IsAlmostEqualTo(end, 0.001))
+                                lines.Add(Line.CreateBound(start, end));
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        #endregion
+
+        #region Helpers
+
+        private string GetLayerNameFromGeo(Document doc, GeometryObject geoObj)
+        {
+            try
+            {
+                if (geoObj.GraphicsStyleId != ElementId.InvalidElementId)
+                {
+                    GraphicsStyle style = doc.GetElement(geoObj.GraphicsStyleId) as GraphicsStyle;
+                    return style?.GraphicsStyleCategory?.Name;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private GraphicsStyle GetWideLineStyle(Document doc)
+        {
+            var categories = doc.Settings.Categories;
+            Category linesCat = categories.get_Item(BuiltInCategory.OST_Lines);
+            if (linesCat == null) return null;
+
+            foreach (Category subCat in linesCat.SubCategories)
+            {
+                if (subCat.Name == "Wide Lines" || subCat.Name.Contains("Wide"))
+                    return subCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+            }
+            foreach (Category subCat in linesCat.SubCategories)
+            {
+                if (subCat.Name.Contains("Medium"))
+                    return subCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+            }
+            return linesCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+        }
+
+        private List<string> GetAllLayers(Document doc, List<ImportInstance> cadLinks)
+        {
+            var layers = new HashSet<string>();
+            foreach (var instance in cadLinks)
+            {
+                try
+                {
+                    Options opt = new Options();
+                    var geoElement = instance.get_Geometry(opt);
+                    if (geoElement == null) continue;
+                    CollectLayersRecursive(doc, geoElement, layers);
+                }
+                catch { }
+            }
+
+            return layers
+                .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith("Defpoints"))
+                .OrderBy(l => l)
+                .ToList();
+        }
+
+        private void CollectLayersRecursive(Document doc, GeometryElement geoElement, HashSet<string> layers)
+        {
+            foreach (GeometryObject geoObj in geoElement)
+            {
+                if (geoObj is GeometryInstance geoInst)
+                {
+                    var symbolGeo = geoInst.GetSymbolGeometry();
+                    if (symbolGeo != null)
+                        CollectLayersRecursive(doc, symbolGeo, layers);
+                }
+                else
+                {
+                    string layer = GetLayerNameFromGeo(doc, geoObj);
+                    if (!string.IsNullOrEmpty(layer))
+                        layers.Add(layer);
+                }
+            }
+        }
+
+        private string ShowLayerDialog(List<string> layers)
+        {
+            if (layers.Count == 0) return null;
+
+            var candidateLayers = layers.Take(4).ToList();
+
+            TaskDialog dialog = new TaskDialog("Chọn Layer Dấu X");
+            dialog.MainInstruction = "Không thể tự động xác định layer từ điểm pick.";
+            dialog.MainContent = "Hãy chọn layer chứa dấu X:";
+
+            if (candidateLayers.Count > 0)
+                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, candidateLayers[0]);
+            if (candidateLayers.Count > 1)
+                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, candidateLayers[1]);
+            if (candidateLayers.Count > 2)
+                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, candidateLayers[2]);
+            if (candidateLayers.Count > 3)
+                dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink4, candidateLayers[3]);
+
+            dialog.CommonButtons = TaskDialogCommonButtons.Cancel;
+            dialog.FooterText = "Tất cả layers: " + string.Join(", ", layers.Take(15));
+
+            var result = dialog.Show();
+
+            switch (result)
+            {
+                case TaskDialogResult.CommandLink1: return candidateLayers.ElementAtOrDefault(0);
+                case TaskDialogResult.CommandLink2: return candidateLayers.ElementAtOrDefault(1);
+                case TaskDialogResult.CommandLink3: return candidateLayers.ElementAtOrDefault(2);
+                case TaskDialogResult.CommandLink4: return candidateLayers.ElementAtOrDefault(3);
+                default: return null;
+            }
+        }
+
+        private Level ShowLevelSelectionDialog(List<Level> levels, Level defaultLevel)
+        {
+            if (levels.Count == 0) return null;
+
+            // Ưu tiên hiển thị level mặc định đầu tiên
+            var sortedLevels = new List<Level>(levels);
+            if (defaultLevel != null && sortedLevels.Contains(defaultLevel))
+            {
+                sortedLevels.Remove(defaultLevel);
+                sortedLevels.Insert(0, defaultLevel);
+            }
+
+            // Chỉ hiển thị max 4 levels (giới hạn TaskDialog)
+            var displayLevels = sortedLevels.Take(4).ToList();
+
+            TaskDialog dialog = new TaskDialog("Chọn Level cho Shaft");
+            dialog.MainInstruction = "Chọn Level để tạo Shaft Opening";
+            dialog.MainContent = "Shaft sẽ được tạo tại level đã chọn với offset ±1000mm";
+
+            for (int i = 0; i < displayLevels.Count; i++)
+            {
+                var lv = displayLevels[i];
+                string suffix = (lv == defaultLevel) ? " ← mặc định" : "";
+                string text = $"{lv.Name} (Elev: {lv.ProjectElevation * 304.8:F0}mm){suffix}";
+
+                switch (i)
+                {
+                    case 0: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, text); break;
+                    case 1: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2, text); break;
+                    case 2: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink3, text); break;
+                    case 3: dialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink4, text); break;
+                }
+            }
+
+            dialog.CommonButtons = TaskDialogCommonButtons.Cancel;
+
+            var result = dialog.Show();
+            switch (result)
+            {
+                case TaskDialogResult.CommandLink1: return displayLevels.ElementAtOrDefault(0);
+                case TaskDialogResult.CommandLink2: return displayLevels.ElementAtOrDefault(1);
+                case TaskDialogResult.CommandLink3: return displayLevels.ElementAtOrDefault(2);
+                case TaskDialogResult.CommandLink4: return displayLevels.ElementAtOrDefault(3);
+                default: return null;
+            }
+        }
+
+        /// <summary>
+        /// Ray casting algorithm để kiểm tra điểm có nằm trong polygon
+        /// </summary>
+        private bool IsPointInPolygon(XYZ point, List<XYZ> polygon)
+        {
+            bool inside = false;
+            int n = polygon.Count;
+            for (int i = 0, j = n - 1; i < n; j = i++)
+            {
+                double xi = polygon[i].X, yi = polygon[i].Y;
+                double xj = polygon[j].X, yj = polygon[j].Y;
+
+                if (((yi > point.Y) != (yj > point.Y)) &&
+                    (point.X < (xj - xi) * (point.Y - yi) / (yj - yi) + xi))
+                {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        /// <summary>
+        /// Snap polygon vertices vào edges của các đối tượng kết cấu (Sàn, Dầm, Cột, Vách)
+        /// Tối ưu: Lọc giao cắt BBox cực nhanh trước khi lấy Geometry để hết lag
+        /// </summary>
+        private List<List<XYZ>> SnapPolygonsToStructuralEdges(
+            Document doc, List<List<XYZ>> polygons, View activeView)
+        {
+            const double SNAP_TOLERANCE = 30.0 / 304.8; // 30mm
+            var snappedPolygons = new List<List<XYZ>>(polygons.Count);
+
+            try
+            {
+                var multiFilter = new ElementMulticategoryFilter(new[] {
+                    BuiltInCategory.OST_Floors,
+                    BuiltInCategory.OST_Walls,
+                    BuiltInCategory.OST_StructuralColumns,
+                    BuiltInCategory.OST_StructuralFraming
+                });
+
+                var activeElements = new FilteredElementCollector(doc, activeView.Id)
+                    .WherePasses(multiFilter)
+                    .WhereElementIsNotElementType()
+                    .ToList();
+
+                var elementBBoxes = new Dictionary<Element, BoundingBoxXYZ>();
+                foreach (var e in activeElements)
+                {
+                    try {
+                        var bb = e.get_BoundingBox(activeView);
+                        if (bb != null) elementBBoxes[e] = bb;
+                    } catch { }
+                }
+
+                var options = new Options
+                {
+                    ComputeReferences = false,
+                    IncludeNonVisibleObjects = false,
+                    View = activeView
+                };
+
+                foreach (var polygon in polygons)
+                {
+                    // Tính BBox cục bộ cho poly này
+                    double minX = double.MaxValue, minY = double.MaxValue;
+                    double maxX = double.MinValue, maxY = double.MinValue;
+                    foreach (var pt in polygon)
+                    {
+                        if (pt.X < minX) minX = pt.X; if (pt.Y < minY) minY = pt.Y;
+                        if (pt.X > maxX) maxX = pt.X; if (pt.Y > maxY) maxY = pt.Y;
+                    }
+                    minX -= SNAP_TOLERANCE; minY -= SNAP_TOLERANCE;
+                    maxX += SNAP_TOLERANCE; maxY += SNAP_TOLERANCE;
+
+                    var localEdges = new List<Tuple<XYZ, XYZ>>();
+
+                    foreach (var kvp in elementBBoxes)
+                    {
+                        var bb = kvp.Value;
+                        if (bb.Max.X < minX || bb.Min.X > maxX || bb.Max.Y < minY || bb.Min.Y > maxY)
+                            continue; // Bỏ qua nếu hoàn toàn không chạm nhau (tiết kiệm get_Geometry)
+
+                        try {
+                            var geom = kvp.Key.get_Geometry(options);
+                            if (geom != null) ExtractEdgesFromGeometry(geom, localEdges);
+                        } catch { }
+                    }
+
+                    if (localEdges.Count == 0)
+                    {
+                        snappedPolygons.Add(new List<XYZ>(polygon));
+                        continue;
+                    }
+
+                    var snappedPoly = new List<XYZ>();
+                    foreach (var vertex in polygon)
+                    {
+                        XYZ snappedVertex = vertex;
+                        double minDist = SNAP_TOLERANCE;
+
+                        foreach (var edge in localEdges)
+                        {
+                            XYZ projected = ProjectPointOnLine(vertex, edge.Item1, edge.Item2);
+                            if (projected == null) continue;
+
+                            double dist = Math.Sqrt(Math.Pow(vertex.X - projected.X, 2) + Math.Pow(vertex.Y - projected.Y, 2));
+                            if (dist < minDist)
+                            {
+                                minDist = dist;
+                                snappedVertex = new XYZ(projected.X, projected.Y, vertex.Z);
+                            }
+                        }
+                        snappedPoly.Add(snappedVertex);
+                    }
+                    snappedPolygons.Add(snappedPoly);
+                }
+            }
+            catch
+            {
+                return polygons;
+            }
+
+            return snappedPolygons;
+        }
+
+        private void ExtractEdgesFromGeometry(GeometryElement geomElem, List<Tuple<XYZ, XYZ>> edges)
+        {
+            foreach (var geomObj in geomElem)
+            {
+                if (geomObj is Solid solid && solid.Faces.Size > 0)
+                {
+                    foreach (Edge edge in solid.Edges)
+                    {
+                        var curve = edge.AsCurve();
+                        if (curve is Line line)
+                        {
+                            var p1 = line.GetEndPoint(0);
+                            var p2 = line.GetEndPoint(1);
+                            // Chỉ lấy các cạnh nằm ngang
+                            if (Math.Abs(p1.Z - p2.Z) < 1e-4)
+                            {
+                                edges.Add(Tuple.Create(new XYZ(p1.X, p1.Y, 0), new XYZ(p2.X, p2.Y, 0)));
+                            }
+                        }
+                    }
+                }
+                else if (geomObj is GeometryInstance geomInst)
+                {
+                    var instGeom = geomInst.GetInstanceGeometry();
+                    if (instGeom != null)
+                        ExtractEdgesFromGeometry(instGeom, edges);
+                }
+            }
+        }
+        /// <summary>
+        /// Project điểm lên đoạn thẳng AB (2D, giữ Z)
+        /// Trả về null nếu projection nằm ngoài đoạn AB
+        /// </summary>
+        private XYZ ProjectPointOnLine(XYZ point, XYZ a, XYZ b)
+        {
+            // Tính vector AB (2D)
+            double abX = b.X - a.X;
+            double abY = b.Y - a.Y;
+            double abLenSq = abX * abX + abY * abY;
+
+            if (abLenSq < 1e-10) return null;
+
+            // Tính t parameter
+            double apX = point.X - a.X;
+            double apY = point.Y - a.Y;
+            double t = (apX * abX + apY * abY) / abLenSq;
+
+            // Mở rộng 1% để cover trường hợp vertex nằm gần đầu/cuối edge
+            if (t < -0.01 || t > 1.01) return null;
+
+            // Clamp t vào [0, 1]
+            t = Math.Max(0, Math.Min(1, t));
+
+            return new XYZ(a.X + t * abX, a.Y + t * abY, point.Z);
+        }
+
+        #endregion
+    }
+
+    /// <summary>
+    /// Selection filter cho CAD elements
+    /// </summary>
+    public class CadLineFilter : ISelectionFilter
+    {
+        private readonly Document _doc;
+
+        public CadLineFilter(Document doc)
+        {
+            _doc = doc;
+        }
+
+        public bool AllowElement(Element elem)
+        {
+            return elem is ImportInstance;
+        }
+
+        public bool AllowReference(Reference reference, XYZ position)
+        {
+            Element elem = _doc.GetElement(reference.ElementId);
+            return elem is ImportInstance;
+        }
+    }
+
+    /// <summary>
+    /// Callback cho SketchEditScope.Commit
+    /// Hủy ngay nếu có Error để tránh crash, đồng thời thu thập thông tin lỗi
+    /// </summary>
+    public class SketchEditCallback : IFailuresPreprocessor
+    {
+        public List<ShaftErrorInfo> CollectedErrors { get; } = new List<ShaftErrorInfo>();
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+        {
+            var failures = failuresAccessor.GetFailureMessages();
+            if (failures.Count == 0) return FailureProcessingResult.Continue;
+
+            foreach (var failure in failures)
+            {
+                if (failure.GetSeverity() == FailureSeverity.Error)
+                {
+                    var errorInfo = new ShaftErrorInfo
+                    {
+                        ErrorMessage = failure.GetDescriptionText(),
+                        FailingElementIds = failure.GetFailingElementIds()
+                            .Select(id => (long)id.IntegerValue).ToList(),
+                        ElementInfo = string.Join(", ", failure.GetFailingElementIds()
+                            .Select(id => $"id {id.IntegerValue}"))
+                    };
+                    CollectedErrors.Add(errorInfo);
+                    return FailureProcessingResult.ProceedWithRollBack;
+                }
+                
+                if (failure.GetSeverity() == FailureSeverity.Warning)
+                {
+                    failuresAccessor.DeleteWarning(failure);
+                }
+            }
+
+            return FailureProcessingResult.ProceedWithCommit;
+        }
+    }
+
+    /// <summary>
+    /// Failure handler cho shaft creation - bypass "Can't make cut-out" warnings
+    /// Hủy ngay lập tức nếu lỗi Error thực tế xảy ra, thu thập thông tin lỗi
+    /// </summary>
+    public class ShaftFailureHandler : IFailuresPreprocessor
+    {
+        public List<ShaftErrorInfo> CollectedErrors { get; } = new List<ShaftErrorInfo>();
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+        {
+            var failures = failuresAccessor.GetFailureMessages();
+            if (failures.Count == 0) return FailureProcessingResult.Continue;
+
+            foreach (var failure in failures)
+            {
+                if (failure.GetSeverity() == FailureSeverity.Error)
+                {
+                    var errorInfo = new ShaftErrorInfo
+                    {
+                        ErrorMessage = failure.GetDescriptionText(),
+                        FailingElementIds = failure.GetFailingElementIds()
+                            .Select(id => (long)id.IntegerValue).ToList(),
+                        ElementInfo = string.Join(", ", failure.GetFailingElementIds()
+                            .Select(id => $"id {id.IntegerValue}"))
+                    };
+                    CollectedErrors.Add(errorInfo);
+                    return FailureProcessingResult.ProceedWithRollBack;
+                }
+
+                if (failure.GetSeverity() == FailureSeverity.Warning)
+                {
+                    failuresAccessor.DeleteWarning(failure);
+                }
+            }
+
+            return FailureProcessingResult.ProceedWithCommit;
+        }
+    }
+}

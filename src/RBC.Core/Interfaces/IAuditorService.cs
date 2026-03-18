@@ -7,7 +7,7 @@ namespace RBC.Core.Interfaces
     {
         List<string> GetExplodedLineStyles();
         List<string> GetVisibleTextTypes();
-        List<BeamAuditResult> RunAudit(List<string> selectedLines, List<string> selectedTexts, double toleranceFeet);
+        List<BeamAuditResult> RunAudit(List<string> selectedLines, List<string> selectedTexts, double toleranceFeet, double cadUnitMultiplier);
 
         // [MỚI] Hàm tô màu dầm
         void ColorizeElements(List<BeamAuditResult> results);

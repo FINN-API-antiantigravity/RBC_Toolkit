@@ -30,6 +30,10 @@ namespace RBC.Revit.Commands.Structure
         private static FixHandler _fixHandler;
         private static ExternalEvent _fixEvent;
 
+        // Locate Handler (Bidirectional UI)
+        private static LocateHandler _locateHandler;
+        private static ExternalEvent _locateEvent;
+
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
             UIDocument uidoc = commandData.Application.ActiveUIDocument;
@@ -55,6 +59,10 @@ namespace RBC.Revit.Commands.Structure
             if (_fixHandler == null) _fixHandler = new FixHandler();
             if (_fixEvent == null) _fixEvent = ExternalEvent.Create(_fixHandler);
 
+            // Khởi tạo Locate Handler
+            if (_locateHandler == null) _locateHandler = new LocateHandler();
+            if (_locateEvent == null) _locateEvent = ExternalEvent.Create(_locateHandler);
+
             // 3. Define Actions
             Action<string> zoomAction = (id) =>
             {
@@ -75,6 +83,7 @@ namespace RBC.Revit.Commands.Structure
                     _auditHandler.SelectedLines = vm.GetSelectedLines();
                     _auditHandler.SelectedTexts = vm.GetSelectedTexts();
                     _auditHandler.ToleranceFeet = vm.GetTolerance();
+                    _auditHandler.CadUnitMultiplier = vm.GetCadUnitMultiplier();
                     _auditEvent.Raise();
                 }
             };
@@ -83,7 +92,6 @@ namespace RBC.Revit.Commands.Structure
             {
                 if (_viewInstance.DataContext is AuditorViewModel vm)
                 {
-                    // Lấy danh sách lỗi màu Đỏ
                     var errors = vm.ErrorReport.Where(x => x.Status == "Red").ToList();
                     if (errors.Count == 0)
                     {
@@ -91,13 +99,49 @@ namespace RBC.Revit.Commands.Structure
                         return;
                     }
 
-                    _fixHandler.Setup(vm, errors);
+                    _fixHandler.Setup(vm, errors, vm.GetCadUnitMultiplier());
                     _fixEvent.Raise();
                 }
             };
 
-            // 4. Init VM (Truyền đủ 4 tham số)
-            var viewModel = new AuditorViewModel(auditorService, zoomAction, runAuditAction, runFixAction);
+            // Locate: Đọc selection trực tiếp (không cần ExternalEvent → instant)
+            Action locateAction = () =>
+            {
+                try
+                {
+                    var selectedIds = uidoc.Selection.GetElementIds();
+                    if (selectedIds.Count == 0)
+                    {
+                        System.Windows.MessageBox.Show("Vui lòng chọn 1 dầm trên View trước.", "RBC Auditor");
+                        return;
+                    }
+
+                    string targetId = selectedIds.First().ToString();
+                    var vm = _viewInstance.DataContext as AuditorViewModel;
+                    if (vm == null) return;
+
+                    var match = vm.ErrorReport.FirstOrDefault(x => x.ElementId == targetId);
+                    if (match == null)
+                    {
+                        System.Windows.MessageBox.Show($"Dầm ID={targetId} không có trong bảng kết quả.\nHãy chạy Kiểm tra trước.", "RBC Auditor");
+                        return;
+                    }
+
+                    // Trực tiếp "click" vào dòng trên DataGrid
+                    var grid = _viewInstance.FindName("ReportGrid") as System.Windows.Controls.DataGrid;
+                    if (grid != null)
+                    {
+                        grid.SelectedItem = match;
+                        grid.ScrollIntoView(match);
+                        grid.UpdateLayout();
+                        grid.Focus();
+                    }
+                }
+                catch { }
+            };
+
+            // 4. Init VM
+            var viewModel = new AuditorViewModel(auditorService, zoomAction, runAuditAction, runFixAction, locateAction);
 
             // 5. Init View
             _viewInstance = new AuditorView(viewModel);

@@ -61,15 +61,30 @@
             </GroupBox>
         </Grid>
 
-        <GroupBox Header="3. Dung sai Kích thước &amp; Vị trí:" Grid.Row="1">
-            <ComboBox ItemsSource="{Binding ToleranceOptions}" 
-                      DisplayMemberPath="DisplayName"
-                      SelectedItem="{Binding SelectedTolerance}"
-                      Padding="5"/>
-        </GroupBox>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            
+            <GroupBox Header="3. Dung sai Kích thước &amp; Vị trí:" Grid.Column="0">
+                <ComboBox ItemsSource="{Binding ToleranceOptions}" 
+                          DisplayMemberPath="DisplayName"
+                          SelectedItem="{Binding SelectedTolerance}"
+                          Padding="5"/>
+            </GroupBox>
+            
+            <GroupBox Header="Đơn vị Text CAD:" Grid.Column="1">
+                <ComboBox ItemsSource="{Binding CadUnitOptions}" 
+                          DisplayMemberPath="DisplayName"
+                          SelectedItem="{Binding SelectedCadUnit}"
+                          Padding="5"/>
+            </GroupBox>
+        </Grid>
+
 
         <GroupBox Header="4. Báo cáo chi tiết (Nhấn vào tiêu đề cột để Sắp xếp):" Grid.Row="2">
-            <DataGrid ItemsSource="{Binding ErrorReport}" 
+            <DataGrid x:Name="ReportGrid" ItemsSource="{Binding ErrorReport}" 
                       SelectedItem="{Binding SelectedResult}" 
                       AutoGenerateColumns="False" 
                       CanUserAddRows="False"
@@ -154,26 +169,41 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <Border BorderBrush="Gray" BorderThickness="1" CornerRadius="3" Padding="5" Background="#FAFAFA">
+            <Border BorderBrush="Gray" BorderThickness="1" CornerRadius="3" Padding="8,5" Background="#FAFAFA">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="Chú giải màu trên View: " FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="KẾT QUẢ:" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,12,0"/>
 
-                    <Rectangle Width="16" Height="16" Fill="Blue" Stroke="Gray" Margin="5,0,2,0"/>
-                    <TextBlock Text="Đúng (OK)" VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11"/>
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11">
+                        <Run Text="Tổng: " FontWeight="Bold"/>
+                        <Run Text="{Binding TotalCount, FallbackValue=0}" FontWeight="Bold"/>
+                    </TextBlock>
 
-                    <Rectangle Width="16" Height="16" Fill="Red" Stroke="Gray" Margin="5,0,2,0"/>
-                    <TextBlock Text="Sai Kích Thước" VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11"/>
+                    <Rectangle Width="12" Height="12" Fill="Blue" Stroke="Gray" Margin="0,0,3,0"/>
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="11">
+                        <Run Text="Đúng: "/><Run Text="{Binding PassCount, FallbackValue=0}" Foreground="Blue" FontWeight="Bold"/>
+                    </TextBlock>
 
-                    <Rectangle Width="16" Height="16" Fill="Yellow" Stroke="Gray" Margin="5,0,2,0"/>
-                    <TextBlock Text="Sai Vị Trí (Lệch)" VerticalAlignment="Center" Margin="0,0,15,0" FontSize="11"/>
+                    <Rectangle Width="12" Height="12" Fill="Red" Stroke="Gray" Margin="0,0,3,0"/>
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="11">
+                        <Run Text="Sai KT: "/><Run Text="{Binding FailSizeCount, FallbackValue=0}" Foreground="Red" FontWeight="Bold"/>
+                    </TextBlock>
 
-                    <Rectangle Width="16" Height="16" Fill="Cyan" Stroke="Gray" Margin="5,0,2,0"/>
-                    <TextBlock Text="Thiếu Text/Line CAD" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="11"/>
+                    <Rectangle Width="12" Height="12" Fill="Yellow" Stroke="Gray" Margin="0,0,3,0"/>
+                    <TextBlock VerticalAlignment="Center" Margin="0,0,12,0" FontSize="11">
+                        <Run Text="Sai VT: "/><Run Text="{Binding FailPosCount, FallbackValue=0}" Foreground="#DAA520" FontWeight="Bold"/>
+                    </TextBlock>
+
+                    <Rectangle Width="12" Height="12" Fill="Cyan" Stroke="Gray" Margin="0,0,3,0"/>
+                    <TextBlock VerticalAlignment="Center" FontSize="11">
+                        <Run Text="Thiếu DL: "/><Run Text="{Binding NoDataCount, FallbackValue=0}" Foreground="#008B8B" FontWeight="Bold"/>
+                    </TextBlock>
                 </StackPanel>
             </Border>
 
             <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
-                <Button Content="Sửa lỗi (Coming Soon)" Command="{Binding FixErrorsCommand}" Width="140" Height="35" Margin="10,0,10,0"/>
+                <Button Content="📍 Locate" Command="{Binding LocateCommand}" Width="80" Height="35" Margin="10,0,5,0" ToolTip="Chọn dầm trên Revit → nhảy tới dòng tương ứng"/>
+                <Button Content="🔄 Reset" Command="{Binding ResetCommand}" Width="80" Height="35" Margin="0,0,5,0" ToolTip="Chạy lại kiểm tra sau khi sửa thủ công"/>
+                <Button Content="Sửa lỗi" Command="{Binding FixErrorsCommand}" Width="80" Height="35" Margin="0,0,5,0"/>
                 <Button Content="Bắt đầu Kiểm tra" Command="{Binding RunAuditCommand}" Width="140" Height="35" FontWeight="Bold" Background="#DDDDDD"/>
             </StackPanel>
         </Grid>
