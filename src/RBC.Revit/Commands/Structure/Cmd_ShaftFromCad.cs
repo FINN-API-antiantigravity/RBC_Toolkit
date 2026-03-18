@@ -275,6 +275,7 @@ namespace RBC.Revit.Commands.Structure
                     int failCount = 0;
                     string stepErrors = "";
                     var createdShaftIds = new List<ElementId>(); // Track created shaft IDs for highlighting
+                    var failedProfiles = new List<string>(); // Thu thập lỗi chi tiết
 
                     // ★ PERF: Tạo TẤT CẢ shafts trong 1 transaction duy nhất
                     // NewOpening() không dùng SketchEditScope → an toàn batch
@@ -298,6 +299,16 @@ namespace RBC.Revit.Commands.Structure
                                     profile.Append(Line.CreateBound(p1, p2));
                             }
 
+                            // Validate profile trước khi gọi API
+                            if (profile.Size < 3)
+                            {
+                                failCount++;
+                                double w = (poly.Max(p => p.X) - poly.Min(p => p.X)) * 304.8;
+                                double h = (poly.Max(p => p.Y) - poly.Min(p => p.Y)) * 304.8;
+                                failedProfiles.Add($"PROFILE<3: {profile.Size} curves, {w:F0}x{h:F0}mm, {poly.Count}pts");
+                                continue;
+                            }
+
                             try
                             {
                                 Opening tempOpening = doc.Create.NewOpening(selectedLevel, selectedLevel, profile);
@@ -317,11 +328,15 @@ namespace RBC.Revit.Commands.Structure
                                 else
                                 {
                                     failCount++;
+                                    failedProfiles.Add($"NULL_RETURN: {profile.Size} curves");
                                 }
                             }
-                            catch
+                            catch (Exception ex)
                             {
                                 failCount++;
+                                double w = (poly.Max(p => p.X) - poly.Min(p => p.X)) * 304.8;
+                                double h = (poly.Max(p => p.Y) - poly.Min(p => p.Y)) * 304.8;
+                                failedProfiles.Add($"EXCEPTION: {w:F0}x{h:F0}mm - {ex.Message.Split('\n')[0]}");
                             }
                         }
 
@@ -332,7 +347,20 @@ namespace RBC.Revit.Commands.Structure
                     shaftCount = successCount;
                     shaftErrorMsg = $"Thành công: {successCount}/{mergedPolygons.Count}";
                     if (failCount > 0)
+                    {
                         shaftErrorMsg += $" ({failCount} lỗi)";
+
+                        // Phân tích lỗi theo loại
+                        var errorBreakdown = failedProfiles
+                            .GroupBy(e => e.Split(':')[0])
+                            .Select(g => $"  {g.Key}: {g.Count()}")
+                            .ToList();
+                        shaftErrorMsg += "\n\n[Chi tiết lỗi]\n" + string.Join("\n", errorBreakdown);
+
+                        // Top 5 lỗi cụ thể
+                        if (failedProfiles.Count > 0)
+                            shaftErrorMsg += "\n\nMẫu lỗi:\n" + string.Join("\n", failedProfiles.Take(5));
+                    }
 
                     // ★ HIGHLIGHT: Tô màu các shaft đã tạo trong view hiện tại
                     if (createdShaftIds.Count > 0)
