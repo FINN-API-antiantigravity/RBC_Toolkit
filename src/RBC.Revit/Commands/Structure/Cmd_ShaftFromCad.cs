@@ -274,7 +274,8 @@ namespace RBC.Revit.Commands.Structure
                     int successCount = 0;
                     int failCount = 0;
                     string stepErrors = "";
-                    var createdShaftIds = new List<ElementId>(); // Track created shaft IDs for highlighting
+                    var createdShaftIds = new List<ElementId>(); // Track created shaft IDs
+                    var createdShaftPolygons = new List<List<XYZ>>(); // Track polygons for green boundary drawing
                     var failedProfiles = new List<string>(); // Thu thập lỗi chi tiết
 
                     // ★ PERF: Tạo TẤT CẢ shafts trong 1 transaction duy nhất
@@ -324,6 +325,7 @@ namespace RBC.Revit.Commands.Structure
 
                                     successCount++;
                                     createdShaftIds.Add(tempOpening.Id);
+                                    createdShaftPolygons.Add(poly);
                                 }
                                 else
                                 {
@@ -362,47 +364,65 @@ namespace RBC.Revit.Commands.Structure
                             shaftErrorMsg += "\n\nMẫu lỗi:\n" + string.Join("\n", failedProfiles.Take(5));
                     }
 
-                    // ★ HIGHLIGHT: Tô màu các shaft đã tạo trong view hiện tại
-                    if (createdShaftIds.Count > 0)
+                    // ★ HIGHLIGHT: Vẽ đường bao XANH LÁ cho các shaft đã tạo thành công
+                    if (createdShaftPolygons.Count > 0)
                     {
                         try
                         {
-                            using (Transaction hlTrans = new Transaction(doc, "Highlight Shaft Openings"))
+                            using (Transaction hlTrans = new Transaction(doc, "Vẽ đường bao xanh lá cho Shaft"))
                             {
                                 hlTrans.Start();
 
-                                var ogs = new OverrideGraphicSettings();
-                                // Màu xanh lá nổi bật (RGB 0, 255, 0)
-                                var highlightColor = new Autodesk.Revit.DB.Color(0, 255, 0);
-                                ogs.SetSurfaceForegroundPatternColor(highlightColor);
-                                ogs.SetSurfaceBackgroundPatternColor(highlightColor);
-                                ogs.SetProjectionLineColor(highlightColor);
-                                ogs.SetProjectionLineWeight(5);
-
-                                // Tìm solid fill pattern để tô đặc
-                                var solidFill = new FilteredElementCollector(doc)
-                                    .OfClass(typeof(FillPatternElement))
-                                    .Cast<FillPatternElement>()
-                                    .FirstOrDefault(fp => fp.GetFillPattern().IsSolidFill);
-
-                                if (solidFill != null)
+                                // Tạo/tìm loại nét xanh lá đậm
+                                GraphicsStyle greenStyle = null;
+                                var lineCategories = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines);
+                                foreach (Category subCat in lineCategories.SubCategories)
                                 {
-                                    ogs.SetSurfaceForegroundPatternId(solidFill.Id);
-                                    ogs.SetSurfaceBackgroundPatternId(solidFill.Id);
+                                    if (subCat.Name == "RBC_ShaftHighlight")
+                                    {
+                                        greenStyle = subCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+                                        break;
+                                    }
                                 }
 
-                                foreach (var shaftId in createdShaftIds)
+                                if (greenStyle == null)
                                 {
-                                    if (doc.GetElement(shaftId) != null)
-                                        activeView.SetElementOverrides(shaftId, ogs);
+                                    // Tạo subcategory mới cho đường highlight
+                                    var newCat = doc.Settings.Categories.NewSubcategory(lineCategories, "RBC_ShaftHighlight");
+                                    newCat.LineColor = new Autodesk.Revit.DB.Color(0, 200, 0);
+                                    newCat.SetLineWeight(5, GraphicsStyleType.Projection);
+                                    greenStyle = newCat.GetGraphicsStyle(GraphicsStyleType.Projection);
+                                }
+
+                                foreach (var poly in createdShaftPolygons)
+                                {
+                                    for (int i = 0; i < poly.Count; i++)
+                                    {
+                                        int next = (i + 1) % poly.Count;
+                                        XYZ pt1 = new XYZ(poly[i].X, poly[i].Y, 0);
+                                        XYZ pt2 = new XYZ(poly[next].X, poly[next].Y, 0);
+                                        if (!pt1.IsAlmostEqualTo(pt2, 0.001))
+                                        {
+                                            try
+                                            {
+                                                var hlLine = doc.Create.NewDetailCurve(activeView, Line.CreateBound(pt1, pt2));
+                                                if (hlLine != null && greenStyle != null)
+                                                    hlLine.LineStyle = greenStyle;
+                                            }
+                                            catch { }
+                                        }
+                                    }
                                 }
 
                                 hlTrans.Commit();
                             }
 
-                            // Select và zoom để user thấy tổng quan
-                            uidoc.Selection.SetElementIds(createdShaftIds);
-                            uidoc.ShowElements(createdShaftIds);
+                            // Select các shaft để user thấy
+                            if (createdShaftIds.Count > 0)
+                            {
+                                uidoc.Selection.SetElementIds(createdShaftIds);
+                                uidoc.ShowElements(createdShaftIds);
+                            }
                         }
                         catch { }
                     }
