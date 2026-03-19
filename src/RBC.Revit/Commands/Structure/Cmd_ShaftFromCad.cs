@@ -292,13 +292,30 @@ namespace RBC.Revit.Commands.Structure
                         foreach (var poly in mergedPolygons)
                         {
                             CurveArray profile = new CurveArray();
+                            var buildLog = new System.Text.StringBuilder();
                             for (int i = 0; i < poly.Count; i++)
                             {
                                 int next = (i + 1) % poly.Count;
                                 XYZ p1 = new XYZ(poly[i].X, poly[i].Y, 0);
                                 XYZ p2 = new XYZ(poly[next].X, poly[next].Y, 0);
-                                if (!p1.IsAlmostEqualTo(p2, 0.001))
-                                    profile.Append(Line.CreateBound(p1, p2));
+                                bool almostEqual = p1.IsAlmostEqualTo(p2, 0.001);
+                                double dist = p1.DistanceTo(p2);
+                                if (!almostEqual)
+                                {
+                                    try
+                                    {
+                                        profile.Append(Line.CreateBound(p1, p2));
+                                        buildLog.Append($"e{i}:OK({dist * 304.8:F1}mm) ");
+                                    }
+                                    catch (Exception lineEx)
+                                    {
+                                        buildLog.Append($"e{i}:THROW({dist * 304.8:F1}mm,{lineEx.Message.Substring(0, Math.Min(20, lineEx.Message.Length))}) ");
+                                    }
+                                }
+                                else
+                                {
+                                    buildLog.Append($"e{i}:SKIP({dist * 304.8:F1}mm) ");
+                                }
                             }
 
                             // Validate profile trước khi gọi API
@@ -307,17 +324,7 @@ namespace RBC.Revit.Commands.Structure
                                 failCount++;
                                 double w = (poly.Max(p => p.X) - poly.Min(p => p.X)) * 304.8;
                                 double h = (poly.Max(p => p.Y) - poly.Min(p => p.Y)) * 304.8;
-                                // Log tọa độ thực của các đỉnh để debug
-                                var coordsLog = string.Join(" | ", poly.Select(p => $"({p.X*304.8:F1},{p.Y*304.8:F1})"));
-                                // Log edge distances
-                                var edgeLog = new System.Text.StringBuilder();
-                                for (int ei = 0; ei < poly.Count; ei++)
-                                {
-                                    int eNext = (ei + 1) % poly.Count;
-                                    double edgeDist = new XYZ(poly[ei].X, poly[ei].Y, 0).DistanceTo(new XYZ(poly[eNext].X, poly[eNext].Y, 0)) * 304.8;
-                                    edgeLog.Append($"e{ei}={edgeDist:F1}mm ");
-                                }
-                                failedProfiles.Add($"PROFILE<3: {profile.Size}cv, {w:F0}x{h:F0}mm, {poly.Count}pts, {edgeLog.ToString().Trim()}");
+                                failedProfiles.Add($"PROFILE<3: {profile.Size}cv, {w:F0}x{h:F0}mm, {poly.Count}pts, {buildLog.ToString().Trim()}");
                                 continue;
                             }
 
@@ -468,7 +475,7 @@ namespace RBC.Revit.Commands.Structure
                 }
 
                 // Báo cáo kết quả
-                TaskDialog.Show("Shaft từ CAD [v1.6.1-NOSNAP]",
+                TaskDialog.Show("Shaft từ CAD [v1.6.2-DEBUG]",
                     $"Hoàn thành!\n\n" +
                     $"Bước 1 - Vẽ nét: {drawnLineCount} lines\n" +
                     $"Bước 2 - Đường bao: {polyCount} polygons\n" +
