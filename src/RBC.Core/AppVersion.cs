@@ -1,13 +1,16 @@
+using System.Reflection;
+
 namespace RBC.Core
 {
     /// <summary>
     /// Quản lý phiên bản tập trung cho toàn bộ RBC Toolkit.
-    /// Cập nhật const Current mỗi khi thêm feature hoặc fix bug.
+    /// Version được đọc từ AssemblyFileVersion tại RUNTIME 
+    /// → Add-In Manager reload luôn nhận đúng phiên bản.
     /// </summary>
     public static class AppVersion
     {
-        /// <summary>Phiên bản hiện tại (Semantic Versioning: MAJOR.MINOR.PATCH)</summary>
-        public const string Current = "1.1.3";
+        /// <summary>Phiên bản hiện tại (đọc từ assembly tại runtime)</summary>
+        public static readonly string Current = GetVersionFromAssembly();
 
         /// <summary>Tên sản phẩm</summary>
         public const string Name = "RBC Toolkit";
@@ -17,5 +20,22 @@ namespace RBC.Core
 
         /// <summary>Định dạng title cho Window: "Tên Tool — RBC Toolkit v1.0.0"</summary>
         public static string WindowTitle(string toolName) => $"{toolName} — {FullName}";
+
+        private static string GetVersionFromAssembly()
+        {
+            try
+            {
+                // Đọc FileVersion từ assembly đang chạy (RBC.Core.dll)
+                var asm = Assembly.GetExecutingAssembly();
+                var attr = asm.GetCustomAttribute<AssemblyFileVersionAttribute>();
+                if (attr != null) return attr.Version;
+                // Fallback: AssemblyVersion
+                return asm.GetName().Version?.ToString(3) ?? "1.5.2";
+            }
+            catch
+            {
+                return "1.5.2";
+            }
+        }
     }
 }

@@ -1,0 +1,155 @@
+<Window x:Class="RBC.UI.Views.AutoWallFromCadView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        Title="Auto Wall from CAD" 
+        Height="660" Width="520"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Background="#F0F0F0">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+        <Style TargetType="DataGrid">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#828790"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="RowHeaderWidth" Value="0"/>
+            <Setter Property="GridLinesVisibility" Value="All"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="#E0E0E0"/>
+            <Setter Property="VerticalGridLinesBrush" Value="#E0E0E0"/>
+            <Setter Property="CanUserAddRows" Value="False"/>
+            <Setter Property="CanUserDeleteRows" Value="False"/>
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+        </Style>
+
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Height" Value="25"/>
+            <Setter Property="Background" Value="#F0F0F0"/>
+            <Setter Property="BorderBrush" Value="#E0E0E0"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+            <Setter Property="Padding" Value="5,0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>  <!-- Wall Properties -->
+            <RowDefinition Height="*"/>     <!-- Wall Types -->
+            <RowDefinition Height="Auto"/>  <!-- Shared Parameters -->
+            <RowDefinition Height="Auto"/>  <!-- Buttons -->
+        </Grid.RowDefinitions>
+
+        <!-- Wall Properties -->
+        <GroupBox Grid.Row="0" Header="Thông số tường (Wall Properties)" Margin="0,0,0,8" Padding="8">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="150"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="28"/>
+                    <RowDefinition Height="28"/>
+                    <RowDefinition Height="28"/>
+                    <RowDefinition Height="28"/>
+                    <RowDefinition Height="28"/>
+                </Grid.RowDefinitions>
+
+                <!-- Base Constraint -->
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="Base Constraint" VerticalAlignment="Center"/>
+                <ComboBox Grid.Row="0" Grid.Column="1" 
+                          ItemsSource="{Binding LevelNames}" 
+                          SelectedItem="{Binding SelectedBaseLevel}" Margin="0,2"/>
+
+                <!-- Base Offset -->
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="Base Offset (mm)" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="1" Grid.Column="1" 
+                         Text="{Binding BaseOffsetMm, UpdateSourceTrigger=PropertyChanged}" Margin="0,2"/>
+
+                <!-- Top Constraint -->
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="Top Constraint" VerticalAlignment="Center"/>
+                <ComboBox Grid.Row="2" Grid.Column="1" 
+                          ItemsSource="{Binding TopConstraintOptions}" 
+                          SelectedItem="{Binding SelectedTopConstraint}" Margin="0,2"/>
+
+                <!-- Top Offset -->
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="Top Offset (mm)" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="3" Grid.Column="1" 
+                         Text="{Binding TopOffsetMm, UpdateSourceTrigger=PropertyChanged}" Margin="0,2"/>
+
+                <!-- Unconnected Height -->
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="Unconnected Height (mm)" VerticalAlignment="Center"/>
+                <TextBox Grid.Row="4" Grid.Column="1" 
+                         Text="{Binding UnconnectedHeightMm, UpdateSourceTrigger=PropertyChanged}" 
+                         IsEnabled="{Binding IsUnconnected}" Margin="0,2"/>
+            </Grid>
+        </GroupBox>
+
+        <!-- Wall Types DataGrid -->
+        <GroupBox Grid.Row="1" Header="Chọn Wall Type" Padding="5" Margin="0,0,0,8">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,5">
+                    <Button Content="All" Click="SelectAll_Click" Width="50" Height="22" Margin="0,0,5,0"/>
+                    <Button Content="None" Click="DeselectAll_Click" Width="50" Height="22"/>
+                </StackPanel>
+
+                <DataGrid ItemsSource="{Binding WallTypes}">
+                    <DataGrid.Columns>
+                        <DataGridTemplateColumn Width="40">
+                            <DataGridTemplateColumn.Header>
+                                <TextBlock Text="✓"/>
+                            </DataGridTemplateColumn.Header>
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <CheckBox IsChecked="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}" 
+                                              HorizontalAlignment="Center"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTextColumn Header="Wall Type Name" Binding="{Binding TypeName}" 
+                                            Width="*" IsReadOnly="True"/>
+                        <DataGridTextColumn Header="Width (mm)" Binding="{Binding WidthMm}" 
+                                            Width="80" IsReadOnly="True"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </GroupBox>
+
+        <!-- Shared Parameters -->
+        <GroupBox Grid.Row="2" Header="Shared Parameters (tự động gán)" Padding="5" Margin="0,0,0,8"
+                  Visibility="{Binding HasSharedParams, Converter={StaticResource BoolToVis}}">
+            <DataGrid ItemsSource="{Binding SharedParameters}" MaxHeight="150">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Parameter" Binding="{Binding ParamName}" 
+                                        Width="180" IsReadOnly="True"/>
+                    <DataGridTextColumn Header="Value" Binding="{Binding ParamValue, UpdateSourceTrigger=PropertyChanged}" 
+                                        Width="*"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </GroupBox>
+
+        <!-- Buttons -->
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0" Text="{Binding SelectedCountText}" 
+                       VerticalAlignment="Center" Foreground="Blue" FontStyle="Italic"/>
+
+            <Button Grid.Column="1" Content="Pick Hatch &amp; Run" 
+                    Click="PickHatchAndRun_Click" Width="120" Height="25" 
+                    FontWeight="Bold" Margin="0,0,8,0"/>
+            <Button Grid.Column="2" Content="Cancel" IsCancel="True" 
+                    Click="Cancel_Click" Width="80" Height="25"/>
+        </Grid>
+    </Grid>
+</Window>

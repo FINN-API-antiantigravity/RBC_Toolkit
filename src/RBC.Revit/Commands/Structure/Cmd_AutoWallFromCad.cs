@@ -100,77 +100,101 @@ namespace RBC.Revit.Commands.Structure
                     .Select(id => doc.GetElement(new ElementId((int)id)) as WallType)
                     .Where(wt => wt != null).ToList();
 
-                // ===== 3. PICK HATCH =====
+                // ===== 3. PICK CAD LINK + LAYER SELECTION =====
                 TaskDialog.Show("Auto Wall",
-                    "Pick vào hatch tường trong file CAD.\n\n" +
-                    "Tool sẽ nhận diện layer và trích xuất tường từ CAD link đó.");
+                    "Pick vào bất kỳ vị trí nào trong file CAD.\n\n" +
+                    "Tool sẽ quét tất cả layers và cho bạn chọn.");
 
                 Reference pickedRef = null;
                 try
                 {
                     pickedRef = uidoc.Selection.PickObject(
                         ObjectType.PointOnElement, new CadElementFilter(doc),
-                        "Pick vào hatch tường trong CAD");
+                        "Pick vào file CAD");
                 }
                 catch (Autodesk.Revit.Exceptions.OperationCanceledException)
                 {
                     return Result.Cancelled;
                 }
-
                 if (pickedRef == null) return Result.Cancelled;
+
+                var tempExtractor = new CadWallExtractorService(doc);
+                ImportInstance pickedCadLink = tempExtractor.GetPickedCadLink(pickedRef);
+                if (pickedCadLink == null)
+                {
+                    TaskDialog.Show("Auto Wall", "Không tìm thấy CAD link.");
+                    return Result.Cancelled;
+                }
+
+                // Scan all layers with counts
+                var layerCounts = tempExtractor.GetAllLayersWithCounts(new List<ImportInstance> { pickedCadLink });
+                if (layerCounts.Count == 0)
+                {
+                    TaskDialog.Show("Auto Wall", "Không tìm thấy layer nào trong CAD link.");
+                    return Result.Cancelled;
+                }
+
+                // Show multi-layer picker dialog
+                var layerInfos = layerCounts.Select(kv => new RBC.UI.Views.MultiLayerPickerWindow.LayerInfo
+                {
+                    Name = kv.Key,
+                    ObjectCount = kv.Value
+                }).ToList();
+
+                var layerPicker = new RBC.UI.Views.MultiLayerPickerWindow(layerInfos);
+                new WindowInteropHelper(layerPicker).Owner = commandData.Application.MainWindowHandle;
+
+                // Auto-detect picked layer and pre-select it
+                string autoDetectedLayer = tempExtractor.GetLayerFromPick(pickedRef);
+                if (!string.IsNullOrEmpty(autoDetectedLayer))
+                    layerPicker.SelectedLayers.Add(autoDetectedLayer);
+
+                if (layerPicker.ShowDialog() != true || layerPicker.SelectedLayers.Count == 0)
+                    return Result.Cancelled;
+
+                var selectedLayers = layerPicker.SelectedLayers;
 
                 // ===== 4. MỞ PROGRESS WINDOW =====
                 progressWin = new AutoWallProgressView();
                 new WindowInteropHelper(progressWin).Owner = commandData.Application.MainWindowHandle;
                 progressWin.Show();
-                progressWin.SetStage("Đang detect layer từ pick point...");
+                progressWin.SetStage("Chuẩn bị trích xuất...");
                 progressWin.SetProgress(2);
 
-                // Tạo service với pump + cancel
                 var extractor = new CadWallExtractorService(doc,
                     pumpEvents: () => PumpWpf(),
                     isCancelled: () => progressWin.IsCancelled);
 
-                // Detect layer + lấy CAD link đã pick
-                string selectedLayer = extractor.GetLayerFromPick(pickedRef);
-                ImportInstance pickedCadLink = extractor.GetPickedCadLink(pickedRef);
+                // ===== 5. TRÍCH XUẤT TƯỜNG TỪ TẤT CẢ LAYERS =====
+                var allWallInfos = new List<CadWallExtractorService.CadWallInfo>();
+                string layerSummary = string.Join(" + ", selectedLayers);
 
-                if (string.IsNullOrEmpty(selectedLayer))
+                for (int li = 0; li < selectedLayers.Count; li++)
                 {
-                    progressWin.SetStage("Không detect được layer — đang lấy danh sách layers...");
-                    PumpWpf();
+                    if (progressWin.IsCancelled) break;
+                    string layer = selectedLayers[li];
+                    progressWin.SetStage($"Giai đoạn 1/2: Trích xuất layer \"{layer}\" ({li + 1}/{selectedLayers.Count})...");
+                    progressWin.SetProgress(5 + (int)((double)li / selectedLayers.Count * 15));
 
-                    var allLayers = extractor.GetAllLayers(cadLinks);
-                    progressWin.Close();
+                    var layerWalls = extractor.ExtractWallSegments(
+                        pickedCadLink, layer, selectedWallTypes,
+                        onStatus: (status) =>
+                        {
+                            progressWin.SetStage($"Giai đoạn 1/2 [{layer}]: {status}");
+                            PumpWpf();
+                        });
 
-                    if (allLayers.Count == 0)
-                    {
-                        TaskDialog.Show("Auto Wall", "Không tìm thấy layer nào.");
-                        return Result.Cancelled;
-                    }
-                    selectedLayer = ShowLayerDialog(allLayers);
+                    allWallInfos.AddRange(layerWalls);
                 }
-
-                if (string.IsNullOrEmpty(selectedLayer)) { progressWin?.Close(); return Result.Cancelled; }
-                if (progressWin.IsCancelled) { progressWin.Close(); return Result.Succeeded; }
-
-                // ===== 5. TRÍCH XUẤT TƯỜNG =====
-                progressWin.SetStage($"Giai đoạn 1/2: Trích xuất từ layer \"{selectedLayer}\"...");
-                progressWin.SetProgress(5);
-
-                var allWallInfos = extractor.ExtractWallSegments(
-                    pickedCadLink, selectedLayer, selectedWallTypes,
-                    onStatus: (status) =>
-                    {
-                        progressWin.SetStage($"Giai đoạn 1/2: {status}");
-                        PumpWpf();
-                    });
 
                 if (progressWin.IsCancelled)
                 {
                     progressWin.Close();
                     return Result.Succeeded;
                 }
+
+                // Re-index
+                for (int i = 0; i < allWallInfos.Count; i++) allWallInfos[i].Index = i;
 
                 var matchedWalls = allWallInfos.Where(w => w.HasMatch).ToList();
                 int unmatchedCount = allWallInfos.Count(w => !w.HasMatch);
@@ -192,7 +216,7 @@ namespace RBC.Revit.Commands.Structure
                 progressWin.SetProgress(20);
 
                 var confirm = TaskDialog.Show("Auto Wall",
-                    $"Layer: \"{selectedLayer}\"\n\n" +
+                    $"Layer: \"{layerSummary}\"\n\n" +
                     $"  • Tổng đoạn: {allWallInfos.Count}\n" +
                     $"  • Khớp Wall Type: {matchedWalls.Count}\n" +
                     $"  • Không khớp: {unmatchedCount}\n\n" +
@@ -208,40 +232,7 @@ namespace RBC.Revit.Commands.Structure
 
                 Level baseLevel = levels.FirstOrDefault(l => l.Id.IntegerValue == settings.BaseLevelId) ?? levels.FirstOrDefault(l => l.Name == defaultLevel) ?? levels.First();
 
-                // --- BỘ LỌC CHỐNG VẼ TRÙNG LẶP (FIX DOUBLE WALLS) ---
-                var cleanMatchedWalls = matchedWalls.Take(0).ToList(); // Tạo một danh sách rỗng cùng kiểu
-                foreach (var wallInfo in matchedWalls)
-                {
-                    Line cLine = wallInfo.CenterLine;
-                    if (cLine == null) continue;
-
-                    bool isDuplicate = false;
-                    foreach (var cleanWall in cleanMatchedWalls)
-                    {
-                        Line uLine = cleanWall.CenterLine;
-                        if (uLine == null) continue;
-
-                        XYZ p1 = cLine.GetEndPoint(0);
-                        XYZ p2 = cLine.GetEndPoint(1);
-                        XYZ u1 = uLine.GetEndPoint(0);
-                        XYZ u2 = uLine.GetEndPoint(1);
-
-                        // Kiểm tra xem tọa độ 2 đầu mút có trùng nhau không (sai số 0.01 feet ~ 3mm)
-                        // Cho phép trùng nét vẽ ngược chiều (p1 trùng u2, p2 trùng u1)
-                        if ((p1.DistanceTo(u1) < 0.01 && p2.DistanceTo(u2) < 0.01) ||
-                            (p1.DistanceTo(u2) < 0.01 && p2.DistanceTo(u1) < 0.01))
-                        {
-                            isDuplicate = true;
-                            break;
-                        }
-                    }
-                    if (!isDuplicate)
-                    {
-                        cleanMatchedWalls.Add(wallInfo);
-                    }
-                }
-                matchedWalls = cleanMatchedWalls; // Gán lại danh sách đã lọc sạch để tiến hành vẽ
-                                                  // -----------------------------------------------------
+                // V10: Không cần duplicate filter — MergeCollinearWalls đã xử lý dedup
 
                 int total = matchedWalls.Count;
 
@@ -312,7 +303,7 @@ namespace RBC.Revit.Commands.Structure
 
                 string status = cancelled ? "Đã hủy!" : "Hoàn thành!";
                 string report = $"{status}\n\n" +
-                    $"Layer: \"{selectedLayer}\"\n" +
+                    $"Layer: \"{layerSummary}\"\n" +
                     $"Tổng đoạn: {allWallInfos.Count}\n" +
                     $"Tường đã vẽ: {wallCount}/{total}\n" +
                     $"Không khớp: {unmatchedCount}\n" +
