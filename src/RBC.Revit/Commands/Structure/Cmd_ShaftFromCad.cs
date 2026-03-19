@@ -267,7 +267,8 @@ namespace RBC.Revit.Commands.Structure
                 var allCollectedErrors = new List<ShaftErrorInfo>();
 
                 // Bước 2.5: Snap boundary edges vào Floor edges gần nhất (< 30mm)
-                mergedPolygons = SnapPolygonsToStructuralEdges(doc, mergedPolygons, activeView);
+                // 🔥 v1.6.1 TEST: TẮT SNAP để isolate root cause 78 PROFILE<3
+                // mergedPolygons = SnapPolygonsToStructuralEdges(doc, mergedPolygons, activeView);
 
                 try
                 {
@@ -306,7 +307,17 @@ namespace RBC.Revit.Commands.Structure
                                 failCount++;
                                 double w = (poly.Max(p => p.X) - poly.Min(p => p.X)) * 304.8;
                                 double h = (poly.Max(p => p.Y) - poly.Min(p => p.Y)) * 304.8;
-                                failedProfiles.Add($"PROFILE<3: {profile.Size} curves, {w:F0}x{h:F0}mm, {poly.Count}pts");
+                                // Log tọa độ thực của các đỉnh để debug
+                                var coordsLog = string.Join(" | ", poly.Select(p => $"({p.X*304.8:F1},{p.Y*304.8:F1})"));
+                                // Log edge distances
+                                var edgeLog = new System.Text.StringBuilder();
+                                for (int ei = 0; ei < poly.Count; ei++)
+                                {
+                                    int eNext = (ei + 1) % poly.Count;
+                                    double edgeDist = new XYZ(poly[ei].X, poly[ei].Y, 0).DistanceTo(new XYZ(poly[eNext].X, poly[eNext].Y, 0)) * 304.8;
+                                    edgeLog.Append($"e{ei}={edgeDist:F1}mm ");
+                                }
+                                failedProfiles.Add($"PROFILE<3: {profile.Size}cv, {w:F0}x{h:F0}mm, {poly.Count}pts, {edgeLog.ToString().Trim()}");
                                 continue;
                             }
 
@@ -457,7 +468,7 @@ namespace RBC.Revit.Commands.Structure
                 }
 
                 // Báo cáo kết quả
-                TaskDialog.Show("Shaft từ CAD",
+                TaskDialog.Show("Shaft từ CAD [v1.6.1-NOSNAP]",
                     $"Hoàn thành!\n\n" +
                     $"Bước 1 - Vẽ nét: {drawnLineCount} lines\n" +
                     $"Bước 2 - Đường bao: {polyCount} polygons\n" +
