@@ -982,17 +982,32 @@ namespace RBC.Revit.Commands.Structure
                         snappedPoly.Add(snappedVertex);
                     }
 
-                    // ★ FIX: Validate snap result — nếu edge nào bị collapsed → dùng polygon gốc
-                    bool snapValid = true;
-                    for (int si = 0; si < snappedPoly.Count; si++)
+                    // 🔥 KIỂM ĐỊNH HẬU SNAP BẰNG DIỆN TÍCH VÀ KHOẢNG CÁCH THỰC
+                    bool snapValid = false;
+                    if (snappedPoly.Count >= 3)
                     {
-                        int sNext = (si + 1) % snappedPoly.Count;
-                        if (snappedPoly[si].IsAlmostEqualTo(snappedPoly[sNext], 0.001))
+                        double origArea = GetPolygonArea2D(polygon);
+                        double snappedArea = GetPolygonArea2D(snappedPoly);
+
+                        // Lớp khiên 1 & 2: Diện tích > 0 (chống sập thành line)
+                        // VÀ không sụt > 40% so với gốc (chống bị dầm nuốt)
+                        if (snappedArea > 0.0001 && snappedArea > origArea * 0.6)
                         {
-                            snapValid = false;
-                            break;
+                            snapValid = true;
+                            // Lớp khiên 3: Chống cạnh siêu ngắn (0.01 ft = 3mm >> Revit 0.8mm)
+                            for (int si = 0; si < snappedPoly.Count; si++)
+                            {
+                                int sNext = (si + 1) % snappedPoly.Count;
+                                if (snappedPoly[si].DistanceTo(snappedPoly[sNext]) < 0.01) // ~3mm
+                                {
+                                    snapValid = false;
+                                    break;
+                                }
+                            }
                         }
                     }
+
+                    // TỐI HẬU THƯ: Snap an toàn → nhận. Snap phá hỏng → trả về hình gốc.
                     snappedPolygons.Add(snapValid ? snappedPoly : new List<XYZ>(polygon));
                 }
             }
@@ -1002,6 +1017,23 @@ namespace RBC.Revit.Commands.Structure
             }
 
             return snappedPolygons;
+        }
+
+        /// <summary>
+        /// Tính diện tích 2D của đa giác (Shoelace formula).
+        /// Vũ khí tối thượng phát hiện hình bị bóp bẹp sau Snap.
+        /// </summary>
+        private double GetPolygonArea2D(List<XYZ> polygon)
+        {
+            if (polygon == null || polygon.Count < 3) return 0;
+            double area = 0;
+            int n = polygon.Count;
+            for (int i = 0; i < n; i++)
+            {
+                int j = (i + 1) % n;
+                area += polygon[i].X * polygon[j].Y - polygon[j].X * polygon[i].Y;
+            }
+            return Math.Abs(area / 2.0);
         }
 
         private void ExtractEdgesFromGeometry(GeometryElement geomElem, List<Tuple<XYZ, XYZ>> edges)

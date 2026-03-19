@@ -858,9 +858,30 @@ namespace RBC.Revit.Services
             double minY = marker.Endpoints.Min(p => p.Y);
             double maxY = marker.Endpoints.Max(p => p.Y);
 
-            // Kiểm tra kích thước hợp lệ
-            if (maxX - minX < 0.01 || maxY - minY < 0.01) // < 3mm
+            // Kiểm tra kích thước hợp lệ (quá nhỏ = noise)
+            if (maxX - minX < 0.001 && maxY - minY < 0.001)
                 return null;
+
+            // -------------------------------------------------------------------
+            // 🔥 [ANTI-SLIVER] BẢO VỆ CHỐNG SUY BIẾN TỪ DẤU X SIÊU HẸP
+            // Dấu X gần song song (1°-4°) tạo AABB có 1 chiều cục bộ < 1mm
+            // Bơm phồng từ tâm → đảm bảo ≥ 50mm → vượt xa Revit ShortCurveTol (0.8mm)
+            // -------------------------------------------------------------------
+            double minDim = 50.0 / 304.8; // ~50mm = 0.164 ft
+
+            if (maxX - minX < minDim)
+            {
+                double midX = (minX + maxX) / 2.0;
+                minX = midX - minDim / 2.0;
+                maxX = midX + minDim / 2.0;
+            }
+
+            if (maxY - minY < minDim)
+            {
+                double midY = (minY + maxY) / 2.0;
+                minY = midY - minDim / 2.0;
+                maxY = midY + minDim / 2.0;
+            }
 
             // Trả về 4 góc rectangle theo chiều CW
             return new List<XYZ>
