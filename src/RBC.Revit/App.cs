@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Reflection;
 using Autodesk.Revit.UI;
 using RBC.Revit.Handlers;
@@ -111,6 +111,11 @@ namespace RBC.Revit
                 PushButtonData autoWallBtn = new PushButtonData("cmdAutoWallFromCad", "Auto Wall\nfrom CAD", assemblyPath, "RBC.Revit.Commands.Structure.Cmd_AutoWallFromCad");
                 autoWallBtn.ToolTip = "Tự động nhận diện hatch tường từ CAD link và vẽ tường kết cấu theo Wall Type đã chọn";
                 panelStructure.AddItem(autoWallBtn);
+
+                // Nút đọc Text từ CAD Link (không cần Explode)
+                PushButtonData readCadTextBtn = new PushButtonData("cmdReadCadText", "Read CAD\nText", assemblyPath, "RBC.Revit.Commands.Structure.Cmd_ReadCadText");
+                readCadTextBtn.ToolTip = "Đọc tất cả text từ CAD link (DWG) trực tiếp bằng ACadSharp — không cần Explode";
+                panelStructure.AddItem(readCadTextBtn);
             }
 
             // Panel Management - Quản lý liên kết
