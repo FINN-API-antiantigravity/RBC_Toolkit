@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -17,6 +17,8 @@ namespace RBC.UI.ViewModels
 
         private string _searchText;
         private bool _isLoading;
+        private int _currentProgress;
+        private int _maxProgress = 100;
         private string _statusMessage;
 
         // Scope Control
@@ -92,6 +94,20 @@ namespace RBC.UI.ViewModels
             set { _statusMessage = value; OnPropertyChanged(); }
         }
 
+        public int CurrentProgress
+        {
+            get => _currentProgress;
+            set { _currentProgress = value; OnPropertyChanged(); OnPropertyChanged(nameof(ProgressText)); }
+        }
+
+        public int MaxProgress
+        {
+            get => _maxProgress;
+            set { _maxProgress = value; OnPropertyChanged(); OnPropertyChanged(nameof(ProgressText)); }
+        }
+
+        public string ProgressText => MaxProgress > 0 ? $"{CurrentProgress}/{MaxProgress} tường" : "";
+
         public ICommand RunCommand { get; }
         public ICommand SelectAllCommand { get; }
         public ICommand SelectNoneCommand { get; }
@@ -145,6 +161,13 @@ namespace RBC.UI.ViewModels
         private void SetSelection(bool isSelected)
         {
             foreach (var item in WallGroups) item.IsSelected = isSelected;
+        }
+
+        public void UpdateProgress(int current, int total)
+        {
+            CurrentProgress = current;
+            MaxProgress = total;
+            StatusMessage = $"Đang xử lý: {current}/{total} tường...";
         }
 
         private void ExecuteRun(object obj)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Interop;
@@ -77,7 +77,7 @@ namespace RBC.Revit.Commands
                     // Truyền context để Handler có thể gọi ngược lại (Zoom/SectionBox)
                     _mainHandler.SetInteractionContext(_sbHandler, _sbEvent);
 
-                    // Kích hoạt Event chạy tính toán (V15 Logic)
+                    // Kích hoạt Event chạy tính toán V23.0
                     _mainEvent.Raise();
 
                     // Đóng cửa sổ chọn

@@ -31,4 +31,16 @@
 	  <Folder Include="Commands\Management\" />
 	</ItemGroup>
 
+	<!-- Revit internal DLLs for Tab Coloring (WPF visual tree access) -->
+	<ItemGroup>
+		<Reference Include="UIFramework">
+			<HintPath>C:\Program Files\Autodesk\Revit 2024\UIFramework.dll</HintPath>
+			<Private>false</Private>
+		</Reference>
+		<Reference Include="Xceed.Wpf.AvalonDock">
+			<HintPath>C:\Program Files\Autodesk\Revit 2024\Xceed.Wpf.AvalonDock.dll</HintPath>
+			<Private>false</Private>
+		</Reference>
+	</ItemGroup>
+
 </Project>

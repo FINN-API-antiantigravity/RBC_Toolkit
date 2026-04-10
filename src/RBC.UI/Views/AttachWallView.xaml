@@ -5,7 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:vm="clr-namespace:RBC.UI.ViewModels"
         mc:Ignorable="d"
-        Title="Attach Wall Base (Smart V/G)" 
+        Title="Attach Wall Top/Base V23.2" 
         Height="550" Width="650"
         WindowStartupLocation="CenterScreen"
         ResizeMode="NoResize"
@@ -114,8 +114,9 @@
 
         <Grid Grid.RowSpan="3" Background="#80FFFFFF" Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}">
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                <TextBlock Text="Đang xử lý Attach..." FontWeight="Bold" FontSize="14" Foreground="#007ACC"/>
-                <ProgressBar IsIndeterminate="True" Width="200" Height="5" Margin="0,5,0,0"/>
+                <TextBlock Text="Đang xử lý Attach Top/Base..." FontWeight="Bold" FontSize="14" Foreground="#007ACC"/>
+                <ProgressBar Value="{Binding CurrentProgress}" Maximum="{Binding MaxProgress}" Width="250" Height="8" Margin="0,5,0,0"/>
+                <TextBlock Text="{Binding ProgressText}" Foreground="#555" HorizontalAlignment="Center" Margin="0,3,0,0"/>
             </StackPanel>
         </Grid>
     </Grid>

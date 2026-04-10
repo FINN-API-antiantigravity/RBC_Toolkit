@@ -1,7 +1,9 @@
 using System;
 using System.Reflection;
 using Autodesk.Revit.UI;
+using RBC.Core;
 using RBC.Revit.Handlers;
+using RBC.Revit.Services;
 
 namespace RBC.Revit
 {
@@ -13,8 +15,15 @@ namespace RBC.Revit
             string assemblyPath = Assembly.GetExecutingAssembly().Location;
             try { a.CreateRibbonTab(tabName); } catch { }
 
+            // Khởi tạo Logger — ghi runtime log cho AI đọc
+            RbcLogger.StartSession();
+
             // Khởi tạo ExternalEvent cho Reset Placement (cần khởi tạo sớm)
             ResetPlacementEventManager.Initialize();
+
+            // Tab Coloring — KHÔNG tự bật, user bật thủ công qua nút Tab Color trên Ribbon
+            try { TabColoringService.Initialize(a); }
+            catch (System.Exception ex) { System.Diagnostics.Debug.WriteLine($"[TabColoring] Init failed: {ex.Message}"); }
 
             RibbonPanel panelWall = null;
             try { panelWall = a.CreateRibbonPanel(tabName, "Architecture"); }
@@ -86,16 +95,6 @@ namespace RBC.Revit
                 markXBtn.ToolTip = "Đồ lại tất cả nét từ layer CAD link bằng Detail Lines - kích thước chính xác";
                 panelStructure.AddItem(markXBtn);
 
-                // Nút debug CAD
-                PushButtonData debugCadBtn = new PushButtonData("cmdDebugCadGeometry", "Debug\nCAD", assemblyPath, "RBC.Revit.Commands.Structure.Cmd_DebugCadGeometry");
-                debugCadBtn.ToolTip = "Kiểm tra geometry tại vị trí bị thiếu - hiển thị loại, layer, khoảng cách";
-                panelStructure.AddItem(debugCadBtn);
-
-                // Nút debug Pick Line - chi tiết
-                PushButtonData debugPickBtn = new PushButtonData("cmdDebugPickedLine", "Debug\nPick Line", assemblyPath, "RBC.Revit.Commands.Structure.Cmd_DebugPickedLine");
-                debugPickBtn.ToolTip = "Pick vào line CAD cụ thể để xem thông tin chi tiết và thử vẽ";
-                panelStructure.AddItem(debugPickBtn);
-
                 // Thêm separator
                 panelStructure.AddSeparator();
 
@@ -133,6 +132,10 @@ namespace RBC.Revit
                 toggleLinksBtn.ToolTip = "Ẩn/Hiện tất cả Revit Links trong view hiện tại (nhấn lần 1: ẩn, lần 2: hiện)";
                 panelManagement.AddItem(toggleLinksBtn);
 
+                PushButtonData toggleCadBtn = new PushButtonData("cmdToggleCadLinks", "Isolate\nCAD", assemblyPath, "RBC.Revit.Commands.Management.Cmd_ToggleCadLinks");
+                toggleCadBtn.ToolTip = "Toggle Isolate/Reset tất cả CAD Links trong view (nhấn lần 1: isolate, lần 2: reset) — Gán phím tắt IC để thao tác nhanh";
+                panelManagement.AddItem(toggleCadBtn);
+
                 PushButtonData isolateEditedBtn = new PushButtonData("cmdIsolateEditedWalls", "Isolate\nEdited Walls", assemblyPath, "RBC.Revit.Commands.Management.Cmd_IsolateEditedWalls");
                 isolateEditedBtn.ToolTip = "Cô lập các tường đã bị Edit Profile trong View hiện tại (3D, Plan, Section)";
                 panelManagement.AddItem(isolateEditedBtn);
@@ -152,10 +155,24 @@ namespace RBC.Revit
                 PushButtonData resetBtn = new PushButtonData("cmdResetPlacement", "Reset\nPlacement", assemblyPath, "RBC.Revit.Commands.Management.Cmd_ResetPlacement");
                 resetBtn.ToolTip = "Hủy trạng thái đặt Family/Door bị treo, reset Revit về trạng thái bình thường (ESC)";
                 panelManagement.AddItem(resetBtn);
+
+                // Nút Toggle Tab Color - Bật/Tắt tô màu tab theo project
+                PushButtonData tabColorBtn = new PushButtonData("cmdToggleTabColor", "Tab\nColor", assemblyPath, "RBC.Revit.Commands.Management.Cmd_ToggleTabColor");
+                tabColorBtn.ToolTip = "Bật/Tắt tô màu tab document theo dự án (luôn bật mặc định)";
+                panelManagement.AddItem(tabColorBtn);
+
+                // Nút tô màu sàn theo cao độ
+                PushButtonData floorElevBtn = new PushButtonData("cmdColorizeFloorsByElevation", "Floor\nElevation", assemblyPath, "RBC.Revit.Commands.Cmd_ColorizeFloorsByElevation");
+                floorElevBtn.ToolTip = "Tô màu sàn theo cao độ (Heatmap: Xanh=Thấp → Đỏ=Cao) — hỗ trợ Host + Link";
+                panelManagement.AddItem(floorElevBtn);
             }
 
             return Result.Succeeded;
         }
-        public Result OnShutdown(UIControlledApplication a) => Result.Succeeded;
+        public Result OnShutdown(UIControlledApplication a)
+        {
+            TabColoringService.Shutdown(a);
+            return Result.Succeeded;
+        }
     }
 }

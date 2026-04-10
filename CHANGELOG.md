@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## v1.6.0 — 2026-03-20
+### 🚀 Feature: Tab Coloring — Tô màu Tab theo Dự Án
+- **Tô màu toàn bộ tab document** theo project (tốt hơn pyRevit — full tab, không chỉ strip nhỏ)
+- **12 màu Material Design** deterministic — sort theo alphabet, cùng project luôn cùng màu
+- **Auto-start**: Luôn bật khi khởi động Revit, có nút Toggle bật/tắt
+- **Performance optimized**: Debounce 200ms, frozen brushes, dirty-check, skip collapsed
+- **Auto foreground**: Tự động chỉnh text trắng/đen theo độ sáng nền
+
 ## v1.2.1 — 2026-03-19
 ### 🔧 Bug Fix: V10.1 — Fix ghost walls, gap-bridging, missing short walls
 - **[F1] Point-in-Polygon validation**: Kiểm tra midpoint centerline nằm trong boundary hatch → loại bỏ tường ma

@@ -24,7 +24,7 @@ if (Test-Path "$PSScriptRoot\src\RBC.Revit\RBC.Revit.csproj") {
 
 $CsprojPath    = "$ToolkitFolder\src\RBC.Revit\RBC.Revit.csproj"
 $AddinFile     = "$ToolkitFolder\src\RBC.Revit\RBC_Toolkit.addin"
-$BuildOutput   = "$ToolkitFolder\src\RBC.Revit\bin\Release\net48"
+$BuildOutput   = "$ToolkitFolder\src\RBC.Revit\bin\x64\Release\net48"
 
 # DLLs cần copy (không copy Revit API DLLs vì Revit đã có sẵn)
 $RequiredFiles = @(
@@ -123,7 +123,7 @@ function Install-Addin {
         }
 
         # Tạo .addin manifest trỏ vào subfolder
-        $addinContent = @"
+        $addinContent = @'
 <?xml version="1.0" encoding="utf-8"?>
 <RevitAddIns>
 	<AddIn Type="Application">
@@ -135,7 +135,7 @@ function Install-Addin {
 		<VendorDescription>RBC Toolkit by Finn</VendorDescription>
 	</AddIn>
 </RevitAddIns>
-"@
+'@
         $addinDest = "$targetDir\$AddinName.addin"
         Set-Content -Path $addinDest -Value $addinContent -Encoding UTF8
 

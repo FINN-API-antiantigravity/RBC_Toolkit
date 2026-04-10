@@ -1,4 +1,4 @@
-﻿using Autodesk.Revit.DB;
+using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Structure;
 using RBC.Core.ViewModels;
 using System.Collections.Generic;
@@ -15,7 +15,11 @@ namespace RBC.Revit.Services
                 walls = selectedIds.Select(id => doc.GetElement(id)).OfType<Wall>().ToList();
             else
             {
-                if (doc.ActiveView.ViewType != ViewType.FloorPlan && doc.ActiveView.ViewType != ViewType.CeilingPlan) return new List<WallTypeItemViewModel>();
+                var vt = doc.ActiveView.ViewType;
+                if (vt != ViewType.FloorPlan && vt != ViewType.CeilingPlan &&
+                    vt != ViewType.EngineeringPlan && vt != ViewType.ThreeD &&
+                    vt != ViewType.Section && vt != ViewType.Elevation)
+                    return new List<WallTypeItemViewModel>();
                 walls = new FilteredElementCollector(doc, doc.ActiveView.Id).OfClass(typeof(Wall)).WhereElementIsNotElementType().Cast<Wall>().ToList();
             }
 

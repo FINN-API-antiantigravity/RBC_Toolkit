@@ -1,49 +1,40 @@
-﻿---
-description: 🛡️ Quy trình MVVM Squad để tạo Feature Revit mới (Legacy csproj)
+---
+description: 🛡️ Quy trình MVVM Squad để tạo Feature Revit mới cho RBC Toolkit (SDK-style csproj)
 ---
 
-# 🛡️ Revit MVVM Feature Workflow
+# 🛡️ Revit MVVM Feature Workflow — RBC Toolkit
 
-Quy trình này kết hợp mô hình "Biệt đội MVVM Squad" với các bước kỹ thuật bắt buộc để tạo feature trong project Revit (legacy csproj).
+Quy trình "Biệt đội MVVM Squad" để tạo feature mới trong RBC Toolkit (SDK-style csproj — tự động include file).
 
 > [!NOTE]
 > **Bắt buộc đọc** [core-principles.md](core-principles.md) trước khi bắt đầu.
-> Review `MyAddin/.agent/lesson_learned.md` để kiểm tra lessons liên quan.
+> Review `.agents/lesson_learned.md` để kiểm tra lessons liên quan.
 
 ---
 
 ## ⚠️ QUY TẮC INCREMENTAL TESTING BẮT BUỘC
 
 > [!IMPORTANT]
-> **Step-by-Step Verification (SSV)**: Khi triển khai logic code, agent **BẮT BUỘC** phải:
-> 1. **Chia nhỏ logic thành từng bước** (micro-tasks) có thể test độc lập.
-> 2. **Viết code test cho từng bước** để User có thể verify kết quả trung gian.
-> 3. **Build & yêu cầu User test** sau mỗi bước logic.
-> 4. **Chờ User xác nhận** bước hiện tại đúng rồi mới viết logic tiếp theo.
-> 5. **KHÔNG được viết toàn bộ logic một lần** rồi mới test.
+> **Step-by-Step Verification (SSV)**: Agent **BẮT BUỘC** phải:
+> 1. **Chia nhỏ logic thành từng bước** có thể test độc lập.
+> 2. **Viết code test cho từng bước** để User verify.
+> 3. **Build & yêu cầu User reload Addin Manager** sau mỗi bước.
+> 4. **Chờ User xác nhận** → Mới viết logic tiếp.
+> 5. **KHÔNG viết toàn bộ logic một lần** rồi mới test.
 
-### Ví dụ: Feature "Vẽ tường dựa trên Room"
+### Ví dụ: Feature "Auto Wall from CAD"
 ```
-Bước 1: Viết code lấy Room boundary
-   → Build → User test (kiểm tra boundary đã đúng chưa)
-   → User xác nhận OK ✅
+Bước 1: Viết code detect CAD hatch boundaries
+   → Build → User reload Addin Manager → test
+   → User xác nhận: "Nhận đúng 15 hatches" ✅
    
-Bước 2: Viết code tạo Wall từ boundary curves
-   → Build → User test (kiểm tra tường đã tạo đúng vị trí chưa)
-   → User xác nhận OK ✅
+Bước 2: Viết code convert hatch → wall curves
+   → Build → User reload Addin Manager → test
+   → User xác nhận: "Curves đúng vị trí" ✅
    
-Bước 3: Viết code set Wall parameters
-   → Build → User test final
+Bước 3: Viết code tạo Wall từ curves
+   → Build → User reload → test final
    → User xác nhận hoàn thành ✅
-```
-
-### Cách viết code test cho từng bước:
-```csharp
-// Bước 1: Test lấy boundary - In ra Revit console hoặc TaskDialog
-var boundaries = GetRoomBoundaries(room);
-TaskDialog.Show("Test Step 1", $"Tìm thấy {boundaries.Count} boundary curves");
-
-// Sau khi User xác nhận OK, mới viết tiếp Bước 2...
 ```
 
 ---
@@ -51,95 +42,96 @@ TaskDialog.Show("Test Step 1", $"Tìm thấy {boundaries.Count} boundary curves"
 ## 👥 Các Giai Đoạn & Vai Trò
 
 ### Giai Đoạn 1: 🟢 [Architect] - Nghiên cứu & Thiết kế Hệ thống
-**Mục tiêu**: Đảm bảo tính khả thi và cấu trúc dữ liệu vững chắc.
+**Mục tiêu**: Đảm bảo tính khả thi và cấu trúc vững chắc.
 
-1. **Duyệt Lesson Learned**:
-   - Truy cập `MyAddin/.agent/lesson_learned.md`.
-   - Kiểm tra các lỗi đã từng xảy ra với các tool tương tự hoặc các lỗi chung để đưa vào phương án thiết kế.
-2. **Nghiên cứu Revit API**:
-   - Kiểm tra class/method trong `Autodesk.Revit.DB` hoặc `Autodesk.Revit.UI`.
-   - Xác định xem có cần `ExternalEvent` cho Modeless Dialog không.
-3. **Lập kế hoạch và ghi vào `tasks/todo.md`**:
-   - Liệt kê các micro-tasks cần thực hiện (SSV Plan).
-   - Xác định output kiểm tra được của từng bước.
-   - **Check-in với User** trước khi bắt đầu implement.
-4. **Đầu ra**: 
-   - `TechnicalReport.md`: Chi tiết phương án kỹ thuật + SSV Plan.
-   - `tasks/todo.md`: Checklist theo dõi tiến độ.
-   - `Model/`: Các POCO class chứa dữ liệu.
+1. **Duyệt Lesson Learned**: Truy cập `.agents/lesson_learned.md`.
+2. **Nghiên cứu Revit API**: Kiểm tra class/method trong `Autodesk.Revit.DB` / `Autodesk.Revit.UI`.
+3. **Lập kế hoạch SSV**: Liệt kê micro-tasks + output kiểm tra.
+4. **Check-in với User** trước khi bắt đầu implement.
+5. **Đầu ra**: Phương án kỹ thuật + SSV Plan.
 
-### Giai Đoạn 2: 🎨 [Designer] - UI/UX & Cấu trúc Thư mục
-**Mục tiêu**: Tạo giao diện hiện đại và tổ chức file chuẩn.
+### Giai Đoạn 2: 🎨 [Designer] - UI/UX & Cấu trúc File
+**Mục tiêu**: Tạo giao diện và tổ chức file chuẩn.
 
-1. **Tạo cấu trúc feature (Sử dụng `revit-dev` Skill)**:
-   - Chạy lệnh: `scaffold.ps1 -FeatureName [FeatureName]`
-   - Skill sẽ tự động tạo đầy đủ folder và các file template chuẩn (Command, View, ViewModel).
-2. **Thiết kế WPF**:
-   - Sử dụng style Dark Mode, Modern Typography.
-   - ⚠️ **LƯU Ý**: Luôn dùng tên đầy đủ `Autodesk.Revit.DB.View` trong code để tránh xung đột với folder `View/`.
-3. **Đầu ra**: `View/*.xaml` và `View/*.xaml.cs`.
+1. **Tạo file đúng vị trí** (SDK-style — tự động include, KHÔNG cần đăng ký vào csproj):
+
+   | Loại file | Vị trí trong RBC Toolkit |
+   |---|---|
+   | Command | `src/RBC.Revit/Commands/{Category}/Cmd_{FeatureName}.cs` |
+   | Service | `src/RBC.Revit/Services/{FeatureName}Service.cs` |
+   | Handler | `src/RBC.Revit/Handlers/{FeatureName}Handler.cs` |
+   | Model | `src/RBC.Core/Models/{FeatureName}Model.cs` |
+   | ViewModel | `src/RBC.UI/ViewModels/{FeatureName}ViewModel.cs` |
+   | View (XAML) | `src/RBC.UI/Views/{FeatureName}View.xaml` |
+
+2. **Thiết kế WPF**: Sử dụng style Dark Mode, Modern Typography.
+3. ⚠️ **LƯU Ý**: Luôn dùng tên đầy đủ `Autodesk.Revit.DB.View` trong code để tránh xung đột namespace.
 
 ### Giai Đoạn 3: ⚙️ [Engineer] - Logic Nghiệp vụ & Revit API
-**Mục tiêu**: Hiện thực hóa tính năng và kết nối UI/Dữ liệu.
+**Mục tiêu**: Hiện thực hóa tính năng.
 
 > [!CAUTION]
-> **ÁP DỤNG SSV TẠI ĐÂY**: Đây là giai đoạn quan trọng nhất cần tuân thủ Step-by-Step Verification.
-> Nếu đang implement mà phát hiện complexity mới → **DỪNG, re-plan ngay**, cập nhật `tasks/todo.md`.
+> **ÁP DỤNG SSV TẠI ĐÂY**: Tuân thủ Step-by-Step Verification.
+> Phát hiện complexity mới → **DỪNG, re-plan ngay**.
 
-1. **Duyệt Lesson Learned**:
-   - Kiểm tra các ghi chú về implementation thực tế trong `MyAddin/.agent/lesson_learned.md`.
-2. **Viết Logic THEO TỪNG BƯỚC**:
-   - **Bước N**: Viết code cho 1 phần logic nhỏ.
-   - **Thêm code test**: `TaskDialog.Show()` hoặc `Debug.WriteLine()` để verify output.
-   - **Build & yêu cầu User test**.
-   - **Chờ User xác nhận** → Mới viết Bước N+1.
-   - **Đánh dấu `[x]`** trong `tasks/todo.md` sau mỗi bước hoàn thành.
-3. **Elegance Check**: Sau khi logic hoàn thành, hỏi _"Có cách elegant hơn không?"_ cho phần phức tạp.
-4. **Cập nhật `lesson_learned.md`** ngay sau mỗi correction từ User.
-5. **Sau khi tất cả bước đã xác nhận**:
-   - Triển khai `ViewModel` (kế thừa `BaseViewModel`).
-   - Xây dựng `Services` xử lý logic.
-   - Cài đặt `IExternalEventHandler` trong `Revit/` folder để xử lý Transaction.
-6. **Đầu ra**: Các file logic hoàn chỉnh, sẵn sàng tích hợp.
+1. **Duyệt Lesson Learned**: Kiểm tra `.agents/lesson_learned.md`.
+2. **Viết Logic THEO TỪNG BƯỚC** với SSV.
+3. **Sau khi tất cả bước đã xác nhận**:
+   - Triển khai `ViewModel` (kế thừa `BaseViewModel` từ `RBC.Core/Mvvm/`).
+   - Xây dựng `Services` trong `RBC.Revit/Services/`.
+   - Cài đặt `IExternalEventHandler` trong `RBC.Revit/Handlers/`.
+4. **Dùng `RbcDialog.Show()`** thay vì `TaskDialog.Show()`.
+5. **Dùng `AppVersion.WindowTitle("Tên tool")`** cho Title Window.
 
-### Giai Đoạn 4: 🛠️ [DevOps] - Tích hợp & Kiểm thử (QUAN TRỌNG)
+### Giai Đoạn 4: 🛠️ [DevOps] - Tích hợp & Kiểm thử
 **Mục tiêu**: Đưa code vào dự án và đảm bảo build thành công.
 
 > [!CAUTION]
-> Tự hỏi: **"Một staff engineer có approve code này không?"** Nếu không chắc → refactor trước khi submit.
+> Tự hỏi: **"Một staff engineer có approve code này không?"**
 
-1. **Cập nhật `MyAddin.csproj` (Sử dụng `revit-dev` Skill)**:
-   - Chạy lệnh: `cspromgr.ps1 -ProjectFile MyAddin.csproj -Files @(...)`
-   - Skill sẽ tự động đăng ký các file `.cs` và `.xaml` vào project đúng chuẩn XML.
-2. **Đăng ký Ribbon**: Cập nhật `App.cs` để thêm nút bấm.
-3. **Build đa phiên bản**:
+1. **SDK-style csproj**: File `.cs` và `.xaml` **tự động include** — KHÔNG cần chạy script đăng ký.
+2. **Đăng ký Ribbon**: Cập nhật `src/RBC.Revit/App.cs` để thêm nút bấm mới.
+3. **Build & Install**:
    // turbo
    ```powershell
-   $msbuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe"
-   & $msbuild MyAddin.csproj /t:Rebuild /p:Configuration=Release2023 /p:Platform="AnyCPU" /m
-   & $msbuild MyAddin.csproj /t:Rebuild /p:Configuration=Release2024 /p:Platform="AnyCPU" /m
+   dotnet build src\RBC.Revit\RBC.Revit.csproj -c Release
+   powershell -ExecutionPolicy Bypass -File install.ps1
    ```
-4. **Kiểm tra Sync GDrive**: Sau khi build, bundle sẽ tự động được sync tới GDrive installer folder thông qua script `SyncBundleToGDrive.ps1`.
-5. **Ghi kết quả** vào `tasks/todo.md` (Review section).
-6. **Cập nhật `lesson_learned.md`** nếu có bài học mới.
+4. **Test qua Addin Manager**:
+   - Mở Revit → Add-in Manager → Load/Reload `RBC_Toolkit`
+   - Kiểm tra phiên bản mới nhất hiển thị đúng
+   - Revit sẽ tự hỏi reload khi restart nếu DLL đã thay đổi
+5. **Bump version**: `src/RBC.Core/AppVersion.cs` + `CHANGELOG.md`.
+6. **Cập nhật `.agents/lesson_learned.md`** nếu có bài học mới.
 
 ---
 
-## 🚀 Cách sử dụng
+## 🏗️ Quy trình Build & Test cho RBC Toolkit
 
-Khi bắt đầu một tính năng mới, hãy yêu cầu Antigravity:
-1. **Phase 1**: "Sử dụng workflow **/revit-mvvm-feature**, hãy đóng vai **[Architect]** để nghiên cứu tính năng [Tên tính năng]..."
-2. **Phase 2 & 3**: "Tiếp tục với vai **[Designer]** và **[Engineer]** để triển khai UI và Logic theo cấu trúc MVVM..."
-3. **Phase 4**: "Đóng vai **[DevOps]** để tích hợp vào csproj, đăng ký Ribbon và build test."
+> [!IMPORTANT]
+> **CHUẨN MỰC** — áp dụng cho MỌI lần build:
+> 1. `dotnet build src\RBC.Revit\RBC.Revit.csproj -c Release`
+> 2. `powershell -ExecutionPolicy Bypass -File install.ps1`
+> 3. **Restart Revit** → Revit tự hỏi reload
+> 4. Hoặc **Addin Manager** → Reload DLL mới nhất (không cần restart)
+>
+> **KHÔNG** dùng:
+> - ~~MSBuild~~
+> - ~~`Release2023` / `Release2024`~~
+> - ~~`cspromgr.ps1`~~
+> - ~~`SyncBundleToGDrive.ps1`~~
+>
+> Đây là **SDK-style project** dùng `dotnet build` + tự động include files.
+
+---
 
 ## Checklist Cuối Cùng
-- [ ] Đã ghi plan vào `tasks/todo.md`.
 - [ ] Đã kiểm tra tính khả thi API.
 - [ ] Không bị lỗi namespace `View` vs `Autodesk.Revit.DB.View`.
-- [ ] Đã thêm đầy đủ file vào `.csproj` (Compile & Page).
-- [ ] Đã đăng ký nút trong `App.cs`.
+- [ ] Đã đăng ký nút trong `src/RBC.Revit/App.cs`.
 - [ ] Staff engineer sẽ approve code này.
-- [ ] Build thành công cả 2 bản 2023 & 2024.
-- [ ] Đã cập nhật `lesson_learned.md` (nếu có correction).
-- [ ] Đã ghi kết quả review vào `tasks/todo.md`.
+- [ ] Build thành công: `dotnet build -c Release`.
+- [ ] Đã install và test qua Addin Manager.
+- [ ] Đã bump version + cập nhật `CHANGELOG.md`.
+- [ ] Đã cập nhật `.agents/lesson_learned.md` (nếu có correction).
 - [ ] **Mọi bước logic đã được User test và xác nhận (SSV)**.
